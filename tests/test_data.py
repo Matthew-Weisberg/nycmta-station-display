@@ -15,7 +15,9 @@ os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 import pygame
 
 import gtfs_realtime_pb2
-from data_service import TRAIN_MAX_AGE, DataService
+from alerts import alerts_for, parse_alerts
+from data_service import DataService
+from gui.alert_strip import AlertStrip
 from gui.home_screen2 import HomeScreen2
 from routes import bullet_key, feed_url_for, normalize_route
 from utils import extract_trains_for_station, get_train_text, load_config, load_stop_names, update_config
@@ -128,12 +130,12 @@ class DataServiceTests(unittest.TestCase):
                 raise result
             return result
 
-        service = DataService(config_for('G35'), fetch, lambda lat, lon: None)
-        service.refresh_trains()
-        service.refresh_trains()
+        service = DataService(config_for('G35'), fetch, lambda lat, lon: None, lambda: [])
+        service._refresh(service._trains)
+        service._refresh(service._trains)
         self.assertEqual(service.trains(), {'N': ['train']})
 
-        service._trains_at = time.monotonic() - TRAIN_MAX_AGE - 1
+        service._trains.updated_at -= service._trains.max_age + 1
         self.assertEqual(service.trains(), {})
 
     def test_result_for_previous_station_is_discarded(self):
@@ -141,8 +143,8 @@ class DataServiceTests(unittest.TestCase):
             service.set_config(config_for('A24'))  # user switches mid-download
             return {'N': ['wrong station']}
 
-        service = DataService(config_for('G35'), fetch, lambda lat, lon: None)
-        service.refresh_trains()
+        service = DataService(config_for('G35'), fetch, lambda lat, lon: None, lambda: [])
+        service._refresh(service._trains)
         self.assertEqual(service.trains(), {})
 
     def test_station_change_downloads_immediately(self):
@@ -152,7 +154,7 @@ class DataServiceTests(unittest.TestCase):
             fetched[station].set()
             return {}
 
-        service = DataService(config_for('G35'), fetch, lambda lat, lon: None)
+        service = DataService(config_for('G35'), fetch, lambda lat, lon: None, lambda: [])
         service.start()
         self.addCleanup(service.stop)
         self.assertTrue(fetched['G35'].wait(2))
@@ -166,9 +168,9 @@ class HomeScreenTests(unittest.TestCase):
         self.addCleanup(pygame.quit)
         self.home = HomeScreen2(pygame.display.set_mode((800, 480)), 60, config_for('G35'))
 
-    def step(self, trains, frames):
+    def step(self, trains, frames, alerts=None):
         for _ in range(frames):
-            self.home.set_data(trains, None)
+            self.home.set_data(trains, None, alerts)
             self.home.update()
             self.home.render()
 
@@ -183,6 +185,92 @@ class HomeScreenTests(unittest.TestCase):
         self.step(second, 60 * 12)  # two animation cycles
         self.assertEqual(self.home.north_next['minutes'], 5)
         self.assertEqual(self.home.north_next['destination'], 'Bedford Av')
+
+    def test_strip_follows_the_downloaded_alerts(self):
+        strip = self.home.alert_strip
+        self.step({}, 1)
+        self.assertIsNone(strip.alerts)
+        self.step({}, 1, [alert('Uptown [G] delayed'), alert('other line', routes={'A'})])
+        self.assertEqual([a['text'] for a in strip.alerts], ['Uptown [G] delayed'])
+        self.step({}, 1, [])
+        self.assertEqual(strip.alerts, [])
+
+
+def alert(text, routes=('G',), planned=False, type='Delays', periods=(), stations=()):
+    return {'text': text, 'type': type, 'planned': planned, 'periods': list(periods),
+            'routes': set(routes), 'stations': set(stations)}
+
+
+class AlertTests(unittest.TestCase):
+    def texts(self, alerts, route='G', station='G35'):
+        return [a['text'] for a in alerts_for(alerts, route, station, NOW)]
+
+    def test_parses_feed(self):
+        feed = gtfs_realtime_pb2.FeedMessage()
+        feed.header.gtfs_realtime_version = '1.0'
+        entity = feed.entity.add(id='lmm:planned_work:1')
+        entity.alert.header_text.translation.add(text='<p>x</p>', language='en-html')
+        entity.alert.header_text.translation.add(text='[6X] skips 125 St\nUse the [4]', language='en')
+        entity.alert.informed_entity.add(route_id='6X', stop_id='621N')
+        entity.alert.active_period.add(start=5)
+        # MTA extension: field 1001 containing field 3 = "Station Notice"
+        entity.alert.MergeFromString(b'\xca\x3e\x10\x1a\x0eStation Notice')
+        self.assertEqual(parse_alerts(feed), [alert(
+            '[6X] skips 125 St • Use the [4]', {'6'}, True, 'Station Notice', [(5, 0)], {'621'})])
+
+    def test_only_current_alerts_for_the_line(self):
+        self.assertEqual(self.texts([
+            alert('open-ended', periods=[(NOW - 9, 0)]),
+            alert('second period', periods=[(1, 2), (NOW - 9, NOW + 9)]),
+            alert('over', periods=[(NOW - 9, NOW)]),
+            alert('future', periods=[(NOW + 9, 0)]),
+            alert('other line', routes={'A'}),
+        ]), ['open-ended', 'second period'])
+
+    def test_station_notices_only_for_this_station(self):
+        self.assertEqual(self.texts([
+            alert('here', type='Station Notice', stations={'G35'}),
+            alert('elsewhere', type='Station Notice', stations={'G22'}),
+            alert('service change elsewhere', type='Planned - Stops Skipped', stations={'G22'}),
+        ]), ['here', 'service change elsewhere'])
+
+    def test_order(self):
+        self.assertEqual(self.texts([
+            alert('planned', planned=True),
+            alert('planned here', planned=True, stations={'G35'}),
+            alert('live'),
+        ]), ['live', 'planned here', 'planned'])
+
+
+class AlertStripTests(unittest.TestCase):
+    def setUp(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        self.screen = pygame.display.set_mode((800, 480))
+        icon = pygame.Surface((64, 64), pygame.SRCALPHA)
+        self.strip = AlertStrip((275, 433, 506, 28), 60, {'G': icon},
+                                {'live': icon, 'planned': icon, 'clear': icon})
+
+    def frames_until_next(self):
+        start = self.strip.index
+        for frames in range(1, 60 * 120):
+            self.strip.update()
+            self.strip.draw(self.screen)
+            if self.strip.index != start:
+                return frames
+        self.fail('never moved on')
+
+    def test_long_alerts_get_time_to_scroll(self):
+        self.strip.set_alerts([alert('Short [G]'), alert('Long [shuttle bus icon] ' * 20)])
+        short = self.frames_until_next()
+        self.assertEqual(short, 360)
+        self.assertGreater(self.frames_until_next(), short)
+
+    def test_same_alerts_do_not_restart_scrolling(self):
+        self.strip.set_alerts([alert('a')])
+        self.strip.update()
+        self.strip.set_alerts([alert('a')])
+        self.assertEqual(self.strip.frame, 1)
 
 
 if __name__ == '__main__':

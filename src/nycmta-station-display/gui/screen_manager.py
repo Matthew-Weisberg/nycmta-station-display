@@ -19,9 +19,9 @@ class ScreenManager:
         elif isinstance(result, list) and result[0] == "config":
             return result
 
-    def update(self, config, trains, weather):
+    def update(self, config, trains, weather, alerts):
         self.config = config
-        self.current_screen.set_data(trains, weather)
+        self.current_screen.set_data(trains, weather, alerts)
         self.current_screen.update()
 
     def render(self):

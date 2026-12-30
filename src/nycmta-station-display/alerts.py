@@ -1,49 +1,86 @@
-import requests
-import gtfs_realtime_pb2
-import os
+"""Downloads MTA service alerts and picks the ones that matter for a line and station."""
+import time
 
-# GTFS feed URL for alerts (combined feed for all services)
+from google.protobuf.empty_pb2 import Empty
+from google.protobuf.unknown_fields import UnknownFieldSet
+
+from routes import normalize_route
+from utils import fetch_feed
+
 ALERTS_URL = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts"
 
-def fetch_mta_alerts():
-    response = requests.get(ALERTS_URL)
-    
-    if response.status_code != 200:
-        raise Exception(f"Failed to fetch alerts: {response.status_code} {response.reason}")
-    
-    feed = gtfs_realtime_pb2.FeedMessage()
-    feed.ParseFromString(response.content)
+# The MTA adds its own details to each alert, which standard GTFS doesn't define
+_MTA_EXTENSION = 1001
+_MTA_ALERT_TYPE = 3
 
+
+def fetch_alerts():
+    return parse_alerts(fetch_feed(ALERTS_URL))
+
+
+def parse_alerts(feed):
     alerts = []
     for entity in feed.entity:
-        if entity.HasField('alert'):
-            alert = entity.alert
-            informed_entities = []
-            for ie in alert.informed_entity:
-                informed_entities.append({
-                    "route_id": ie.route_id,
-                    "trip_id": ie.trip.trip_id,
-                    "stop_id": ie.stop_id
-                })
-            
-            alerts.append({
-                "header_text": alert.header_text.translation[0].text if alert.header_text.translation else "",
-                "description_text": alert.description_text.translation[0].text if alert.description_text.translation else "",
-                "effect": alert.effect,
-                "informed_entities": informed_entities
-            })
-    
+        if not entity.HasField('alert'):
+            continue
+        alert = entity.alert
+        text = _english(alert.header_text)
+        if not text:
+            continue
+
+        alerts.append({
+            'text': ' • '.join(line.strip() for line in text.splitlines() if line.strip()),
+            'type': _alert_type(alert),
+            # Live problems are "lmm:alert:..."; planned work is "lmm:planned_work:..."
+            'planned': 'planned_work' in entity.id,
+            'periods': [(p.start, p.end) for p in alert.active_period],
+            'routes': {_base_route(ie.route_id) for ie in alert.informed_entity if ie.route_id},
+            'stations': {ie.stop_id.rstrip('NS') for ie in alert.informed_entity if ie.stop_id},
+        })
     return alerts
 
-# Print alerts
-if __name__ == "__main__":
-    try:
-        alerts = fetch_mta_alerts()
-        for i, alert in enumerate(alerts, 1):
-            print(f"\nAlert {i}")
-            print("Header:", alert['header_text'])
-            print("Description:", alert['description_text'])
-            print("Effect:", alert['effect'])
-            print("Informed Entities:", alert['informed_entities'])
-    except Exception as e:
-        print("Error:", e)
+
+def alerts_for(alerts, route_id, station_id, now=None):
+    """
+    Alerts in effect right now for a line: live problems first, then work at this station,
+    then the rest of the line. Notices about other stations (closed entrances etc.) are left out.
+    """
+    now = time.time() if now is None else now
+
+    def applies(alert):
+        if _base_route(route_id) not in alert['routes']:
+            return False
+        if alert['periods'] and not any(start <= now and (not end or now < end)
+                                        for start, end in alert['periods']):
+            return False
+        return (alert['type'] != 'Station Notice'
+                or not alert['stations']
+                or station_id in alert['stations'])
+
+    return sorted(filter(applies, alerts),
+                  key=lambda alert: (alert['planned'], station_id not in alert['stations']))
+
+
+def _base_route(route_id):
+    """Express variants share their line's alerts: 6X -> 6."""
+    route = normalize_route(route_id)
+    return route[:-1] if len(route) > 1 and route.endswith('X') else route
+
+
+def _english(translated):
+    for translation in translated.translation:
+        if translation.language in ('en', ''):
+            return translation.text
+    return ''
+
+
+def _alert_type(alert):
+    """The MTA's category such as "Delays" or "Station Notice", or '' if it isn't given."""
+    for field in UnknownFieldSet(alert):
+        if field.field_number == _MTA_EXTENSION and isinstance(field.data, bytes):
+            details = Empty()
+            details.ParseFromString(field.data)
+            for detail in UnknownFieldSet(details):
+                if detail.field_number == _MTA_ALERT_TYPE and isinstance(detail.data, bytes):
+                    return detail.data.decode('utf-8', 'replace')
+    return ''

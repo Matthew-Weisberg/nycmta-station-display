@@ -36,7 +36,7 @@ def main():
                 config = update_config(dict(item.split('|', 1) for item in result[1]))
                 data.set_config(config)
 
-        manager.update(config, data.trains(), data.weather())
+        manager.update(config, data.trains(), data.weather(), data.alerts())
         manager.render()
         pygame.display.flip()
         clock.tick(FRAME_RATE)

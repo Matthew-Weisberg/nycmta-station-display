@@ -1,6 +1,8 @@
 import pygame
 import os
 from datetime import datetime
+from alerts import alerts_for
+from gui.alert_strip import AlertStrip
 from gui.gui_utils import crop_transparent_border, draw_banner, draw_train_time, draw_no_train_time, add_transparent_border, Button
 from gui.base_screen import BaseScreen
 from utils import get_train_text
@@ -19,6 +21,7 @@ class HomeScreen2(BaseScreen):
         self.weather = None  # set by set_data once downloaded
 
         self.trains = {}
+        self.alerts = None  # alerts for every line; the strip shows only this line's
         self.num_trains = 4
         self.curr_train = 2
         self.old_train = 0
@@ -63,6 +66,16 @@ class HomeScreen2(BaseScreen):
 
         # Load and scale images
         self.load_images()
+
+        self.alert_strip = AlertStrip(
+            rect=(self.divider + self.SPACER,
+                  self.HEIGHT - self.SPACER - self.ALERTS_HEIGHT,
+                  self.train_screen_width - 2 * self.SPACER,
+                  self.ALERTS_HEIGHT),
+            frame_rate=frame_rate,
+            bullets=self.bullets,
+            icons=self.alert_icons
+        )
 
         # --- Larger text behind trains ---
         self.train_time_font_size = int(self.train_height * 0.4)
@@ -148,8 +161,11 @@ class HomeScreen2(BaseScreen):
         self.weather_message = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15)).render(
             "Weather unavailable", True, (220, 220, 220))
 
-    def set_data(self, trains, weather):
+    def set_data(self, trains, weather, alerts):
         self.trains = trains
+        if alerts is not self.alerts:
+            self.alerts = alerts
+            self.refresh_alerts()
         if weather is not self.weather:
             self.weather = weather
             if weather is not None:
@@ -158,6 +174,10 @@ class HomeScreen2(BaseScreen):
         # Fill in as soon as the first trains arrive instead of waiting for the next animation
         if trains and not (self.north_next or self.south_next):
             self.refresh_train_text()
+
+    def refresh_alerts(self):
+        self.alert_strip.set_alerts(None if self.alerts is None else alerts_for(
+            self.alerts, self.config['route']['id'], self.config['station']['id']))
 
     def refresh_train_text(self):
         following = max(self.old_train, 2)
@@ -287,6 +307,13 @@ class HomeScreen2(BaseScreen):
         arrow_path = os.path.join(icons_dir, "arrow_subway.png")
         self.arrow_icon_right = pygame.image.load(arrow_path).convert_alpha()
 
+        self.alert_icons = {
+            name: pygame.image.load(os.path.join(icons_dir, filename)).convert_alpha()
+            for name, filename in (("live", "alert_red.png"),
+                                   ("planned", "alert_yellow.png"),
+                                   ("clear", "green_check.png"))
+        }
+
         # Load train image 
         train_path = os.path.join(assets_dir, "r211.png")
         train_image = pygame.image.load(train_path).convert_alpha()
@@ -367,6 +394,7 @@ class HomeScreen2(BaseScreen):
         return None
 
     def update(self):
+        self.alert_strip.update()
 
         pixels_per_frame = (self.train_screen_width + 2 * self.train_width) // (self.TRAIN_SPEED * self.frame_rate)
         waiting_frames = self.TRAIN_WAIT_TIME * self.frame_rate
@@ -376,6 +404,7 @@ class HomeScreen2(BaseScreen):
         if self.old_train != self.curr_train and self.train1_x < self.divider and self.train1_x + self.train_width > self.WIDTH:
             self.old_train = self.curr_train
             self.refresh_train_text()
+            self.refresh_alerts()  # some may have started or ended since the last download
 
         if self.train1_x > self.WIDTH:
             if self.first_pass:
@@ -511,6 +540,8 @@ class HomeScreen2(BaseScreen):
         # --- Draw trains on top ---
         self.screen.blit(self.train_flipped, (self.train1_x, train1_y))
         self.screen.blit(self.train_image, (self.train2_x, train2_y))
+
+        self.alert_strip.draw(self.screen)
 
         # --- Draw next station button ---
         self.next_station_button.hovered = self.next_station_button.rect.collidepoint(pygame.mouse.get_pos())
