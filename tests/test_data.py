@@ -7,11 +7,13 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, os.path.join(ROOT, 'src', 'nycmta-station-display'))
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 
+import pandas as pd
 import pygame
 
 import gtfs_realtime_pb2
@@ -21,12 +23,16 @@ from selected_stations import current_selection, next_selected, toggle_selected
 from gui.alert_strip import AlertStrip
 from gui.effects import MetroCardRain, PressBurst
 from gui.home_screen2 import HomeScreen2
+from gui.preferences_screen import PreferencesScreen
 from gui.screen_manager import ScreenManager
+from gui.train_section import RowScroller, TrainSection
 from gui.station_select_screen import SelectedStationsScreen, StationSelectScreen
+from open_meteo_connector import rain_chance_today
+from preferences import PREFERENCES, get_preference, step_preference
 from routes import bullet_key, feed_url_for, normalize_route
 from stations import _direction_labels, _route_stations, complex_of, direction_names, feeds_for, lines_with, stop_name
 import utils
-from utils import (TrainFetcher, extract_trains, get_train_text, load_config, next_transfer,
+from utils import (upcoming_trains, TrainFetcher, extract_trains, get_train_text, load_config, next_transfer,
                    trains_on, update_config)
 
 NOW = 1_800_000_000
@@ -54,8 +60,14 @@ def make_feed(*trips):
     return feed
 
 
-def train(seconds_away, route='G', destination='Court Sq', station='G35'):
-    return {'trip_id': 't', 'route_id': route, 'line': route.rstrip('X'), 'station_id': station, 'arrival_time': NOW + seconds_away, 'destination': destination}
+def train(seconds_away, route='G', destination='Court Sq', station='G35', trip='t'):
+    return {'trip_id': trip, 'route_id': route, 'line': route.rstrip('X'), 'station_id': station, 'arrival_time': NOW + seconds_away, 'destination': destination}
+
+
+def text_for(direction, trains, position, now):
+    """What the Nth upcoming train's row would show, or None if there's no such train."""
+    upcoming = upcoming_trains(trains.get(direction, []), now)
+    return get_train_text(upcoming[position - 1], position, now) if position <= len(upcoming) else None
 
 
 class RouteTests(unittest.TestCase):
@@ -100,13 +112,13 @@ class ExtractTests(unittest.TestCase):
 class TrainTextTests(unittest.TestCase):
     def test_departed_trains_drop_off(self):
         trains = {'N': [train(-31), train(20), train(300)]}
-        self.assertEqual(get_train_text('N', trains, 1, NOW)['minutes'], 'now')
-        self.assertEqual(get_train_text('N', trains, 2, NOW)['minutes'], 5)
-        self.assertIsNone(get_train_text('N', trains, 3, NOW))
-        self.assertIsNone(get_train_text('S', trains, 1, NOW))
+        self.assertEqual(text_for('N', trains, 1, NOW)['minutes'], 'now')
+        self.assertEqual(text_for('N', trains, 2, NOW)['minutes'], 5)
+        self.assertIsNone(text_for('N', trains, 3, NOW))
+        self.assertIsNone(text_for('S', trains, 1, NOW))
 
     def test_under_a_minute_is_never_zero(self):
-        self.assertEqual(get_train_text('N', {'N': [train(45)]}, 1, NOW)['minutes'], 1)
+        self.assertEqual(text_for('N', {'N': [train(45)]}, 1, NOW)['minutes'], 1)
 
 
 class ConfigTests(unittest.TestCase):
@@ -135,7 +147,7 @@ class DataServiceTests(unittest.TestCase):
                 raise result
             return result
 
-        service = DataService(config_for('G35'), fetch, lambda lat, lon: None, lambda: [])
+        service = DataService(config_for('G35'), fetch, lambda lat, lon, unit: None, lambda: [])
         service._refresh(service._trains)
         service._refresh(service._trains)
         self.assertEqual(service.trains(), {'N': ['train']})
@@ -148,7 +160,7 @@ class DataServiceTests(unittest.TestCase):
             service.set_config(config_for('A24'))  # user switches mid-download
             return {'N': ['wrong station']}
 
-        service = DataService(config_for('G35'), fetch, lambda lat, lon: None, lambda: [])
+        service = DataService(config_for('G35'), fetch, lambda lat, lon, unit: None, lambda: [])
         service._refresh(service._trains)
         self.assertIsNone(service.trains())  # still loading the new station
 
@@ -159,7 +171,7 @@ class DataServiceTests(unittest.TestCase):
             fetched[station].set()
             return {}
 
-        service = DataService(config_for('G35'), fetch, lambda lat, lon: None, lambda: [])
+        service = DataService(config_for('G35'), fetch, lambda lat, lon, unit: None, lambda: [])
         service.start()
         self.addCleanup(service.stop)
         self.assertTrue(fetched['G35'].wait(2))
@@ -167,7 +179,7 @@ class DataServiceTests(unittest.TestCase):
         self.assertTrue(fetched['A24'].wait(2))
 
     def test_connected_stations_share_their_trains(self):
-        service = DataService(config_for('127', '1'), lambda s: {'N': ['x']}, lambda lat, lon: None, lambda: [])
+        service = DataService(config_for('127', '1'), lambda s: {'N': ['x']}, lambda lat, lon, unit: None, lambda: [])
         service._refresh(service._trains)
         service.set_config(config_for('R16', 'N'))  # Times Sq, a different feed
         self.assertEqual(service.trains(), {'N': ['x']})
@@ -175,7 +187,7 @@ class DataServiceTests(unittest.TestCase):
         self.assertIsNone(service.trains())
 
     def test_failed_first_download_is_not_loading_forever(self):
-        service = DataService(config_for('G35'), lambda s: 1 / 0, lambda lat, lon: None, lambda: [])
+        service = DataService(config_for('G35'), lambda s: 1 / 0, lambda lat, lon, unit: None, lambda: [])
         self.assertIsNone(service.trains())
         service._refresh(service._trains)
         self.assertEqual(service.trains(), {})
@@ -258,6 +270,55 @@ class DirectionTests(unittest.TestCase):
         self.assertIn('Uptown & Queens', names)
 
 
+class WeatherTests(unittest.TestCase):
+    def test_rain_chance_ignores_hours_already_passed(self):
+        dates = pd.date_range('2026-12-30', periods=48, freq='h', tz='America/New_York')
+        hourly = pd.DataFrame({'date': dates, 'precipitation_probability': 0.0})
+        hourly.loc[10, 'precipitation_probability'] = 97   # this morning
+        hourly.loc[24, 'precipitation_probability'] = 30   # 11 PM to midnight
+        hourly.loc[25, 'precipitation_probability'] = 80   # tomorrow
+        at = lambda time: rain_chance_today(hourly, pd.Timestamp(f'2026-12-30 {time}', tz='America/New_York'))
+        self.assertEqual(at('08:15'), 97)
+        self.assertEqual(at('17:41'), 30)
+        self.assertEqual(at('23:59'), 30)
+        hourly['precipitation_probability'] = float('nan')
+        self.assertEqual(at('17:41'), 0)
+
+
+class PreferenceTests(unittest.TestCase):
+    def test_defaults_and_bad_values(self):
+        for preference in PREFERENCES:
+            self.assertIn(preference.default, preference.choices)
+            for bad in ('nonsense', -5):
+                config = {'settings': {preference.key: bad}}
+                self.assertEqual(get_preference(config, preference.key), preference.default)
+
+    def test_steps_stop_at_the_ends(self):
+        self.assertEqual(step_preference({}, 'train_wait', 1), 4)
+        self.assertEqual(step_preference({'settings': {'train_wait': 1}}, 'train_wait', -1), None)
+        self.assertEqual(step_preference({'settings': {'train_wait': 30}}, 'train_wait', 1), None)
+
+    def test_every_choice_survives_the_config_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'config.toml')
+            open(path, 'w').close()
+            for preference in PREFERENCES:
+                for choice in preference.choices:
+                    config = update_config({f'settings:{preference.key}': choice}, path)
+                    self.assertEqual(get_preference(load_config(path), preference.key), choice)
+            self.assertEqual(get_preference(update_config({'settings': {}}, path), 'train_wait'), 3)
+
+    def test_download_schedule_and_unit(self):
+        asked = []
+        service = DataService(config_for('G35'), lambda s: {}, lambda lat, lon, unit: asked.append(unit), lambda: [])
+        self.assertEqual(service._refresh(service._trains), 15)
+        service.set_config({**config_for('G35'), 'settings': {
+            'train_refresh': 60, 'weather_refresh': 30, 'temperature': '°C'}})
+        self.assertEqual(service._refresh(service._trains), 60)
+        self.assertEqual(service._refresh(service._weather), 1800)
+        self.assertEqual(asked, ['°C'])
+
+
 class SelectedStationTests(unittest.TestCase):
     def choice(self, station, route='G'):
         return current_selection(config_for(station, route))
@@ -317,22 +378,137 @@ class HomeScreenTests(unittest.TestCase):
             self.home.update()
             self.home.render()
 
-    def test_new_downloads_reach_the_screen(self):
+    def shown(self, position=1, direction='N'):
+        return self.home.sections[direction].text(position)
+
+    def running(self):
+        """Which directions have a train crossing"""
+        return [direction for direction, section in self.home.sections.items() if section.crossing is not None]
+
+    def both_ways(self, *trains):
+        return {'N': list(trains), 'S': list(trains)}
+
+    def test_both_trains_run_on_first_load_only(self):
+        soon = time.time() - NOW
+        self.step(None, 5)
+        self.assertEqual(self.running(), [])
+        self.step(self.both_ways(train(soon + 630)), 1)
+        self.assertEqual(self.running(), ['N', 'S'])
+        self.assertIsNone(self.shown())  # not until the trains cover the screen
+        data = self.both_ways(train(soon + 630))
+        self.step(data, 120)
+        self.assertEqual(self.shown()['minutes'], 10)
+
+        # The same train with a new time: the number changes, and no train runs
+        self.step(self.both_ways(train(soon + 330)), 1)
+        self.assertEqual(self.running(), [])
+        self.assertEqual(self.shown()['minutes'], 5)
+
+    def test_one_train_runs_when_number_one_leaves(self):
+        soon = time.time() - NOW
+        first, second, third = (train(soon + 60 * n + 30, trip=str(n)) for n in (1, 5, 9))
+        self.step(None, 1)
+        self.step(self.both_ways(first, second, third), 120)
+        self.assertEqual(self.running(), [])
+
+        data = {'N': [second, third], 'S': [first, second, third]}
+        self.step(data, 1)
+        self.assertEqual(self.running(), ['N'])
+        self.assertEqual(self.shown()['minutes'], 1)  # still up until the train hides it
+        self.step(data, 120)
+        self.assertEqual(self.running(), [])
+        self.assertEqual((self.shown()['minutes'], self.shown(2)['minutes']), (5, 9))
+        self.assertEqual(self.shown(direction='S')['minutes'], 1)
+
+        # A change further down the list doesn't count
+        self.step({'N': [second], 'S': [first, third]}, 1)
+        self.assertEqual(self.running(), [])
+
+        # The last train leaving does
+        self.step({'N': [], 'S': [first, third]}, 1)
+        self.assertEqual(self.running(), ['N'])
+
+    def test_leaving_between_downloads(self):
         now = time.time()
-        first = {'N': [dict(train(0), arrival_time=now + 630)]}
-        second = {'N': [dict(train(0, destination='Bedford Av'), arrival_time=now + 330)]}
-        self.step({}, 5)  # nothing downloaded yet, no weather
-        self.assertIsNone(self.home.north_next)
-        self.step(first, 1)
-        self.assertEqual(self.home.north_next['minutes'], 10)
-        self.step(second, 60 * 12)  # two animation cycles
-        self.assertEqual(self.home.north_next['minutes'], 5)
-        self.assertEqual(self.home.north_next['destination'], 'Bedford Av')
+        data = {'N': [dict(train(0, trip='a'), arrival_time=now - 25), dict(train(0, trip='b'), arrival_time=now + 330)],
+                'S': [dict(train(0, trip='c'), arrival_time=now + 330)]}
+        self.step(None, 1)
+        self.step(data, 120)
+        self.assertEqual((self.running(), self.shown()['minutes']), ([], 'now'))
+        with mock.patch('utils.time.time', return_value=now + 6):
+            self.step(data, 1)
+            self.assertEqual((self.running(), self.shown()['minutes']), (['N'], 'now'))
+            self.step(data, 120)
+            self.assertEqual((self.running(), self.shown()['minutes']), ([], 5))
+
+    def test_no_train_when_reopening_the_screen(self):
+        self.step(self.both_ways(train(time.time() + 330 - NOW)), 1)
+        self.assertEqual((self.running(), self.shown()['minutes']), ([], 5))
+
+    def test_text_changes_only_while_hidden(self):
+        soon = time.time() + 300 - NOW
+        for crossing_time in (1, 2, 5):
+            self.home = HomeScreen2(self.home.screen, 60, {
+                **config_for('G35'), 'settings': {'train_crossing': crossing_time}})
+            self.step(None, 1)
+            data = self.both_ways(train(soon))
+            for direction, section in self.home.sections.items():
+                while self.shown(direction=direction) is None:
+                    self.step(data, 1)
+                # The train, inside its rounded ends, spans the whole section
+                self.assertLessEqual(section.train_x() + 30, section.rect.left)
+                self.assertGreaterEqual(section.train_x() + self.home.train_width - 30, section.rect.right)
+
+    def test_only_the_train_itself_hides_text(self):
+        """Every pixel outside the train must look exactly as it does with no train there."""
+        soon = time.time() + 300 - NOW
+        self.home.set_data({'N': [train(soon)], 'S': [train(soon)]}, None, [])
+        area = pygame.Rect(self.home.divider + 1, 130, 799 - self.home.divider, 290)
+
+        def picture():
+            self.home.render()
+            return self.home.screen.subsurface(area).copy()
+
+        north, south = self.home.sections.values()
+        north.crossing = south.crossing = None
+        plain = picture()
+        for crossing in range(0, self.home.train_screen_width + self.home.train_width, 45):
+            north.crossing, south.crossing = crossing, None if crossing % 2 else crossing
+            expected = plain.copy()
+            for section in (north, south):
+                if section.crossing is not None:
+                    expected.blit(section.train_image, (section.train_x() - area.x, section.rect.top - area.y))
+            self.assertEqual(pygame.image.tobytes(picture(), 'RGB'), pygame.image.tobytes(expected, 'RGB'))
+
+        # Nothing but train in the middle of the pass, and nothing see-through inside its outline
+        for image in (self.home.train_image, self.home.train_flipped):
+            for y in range(0, image.get_height(), 4):
+                self.assertTrue(all(image.get_at((x, y))[3] == 255 for x in range(40, image.get_width() - 40)))
+
+    def test_changes_behind_cards(self):
+        soon = time.time() + 300 - NOW
+        # Another line at the same station: the cards hide the change, so no train is needed
+        self.home = HomeScreen2(self.home.screen, 60, {
+            **config_for('F20', 'G'), 'selected_stations': [current_selection(config_for('F20', 'F'))]})
+        data = {'N': [train(soon), train(soon, 'F')]}
+        self.step(data, 1)
+        self.assertEqual(self.click(self.home.selected_rect)[0], 'rain')
+        self.home.set_config(config_for('F20', 'F'))
+        self.step(data, 1)
+        self.assertEqual((self.running(), self.shown()['bullet']), ([], 'F'))
+
+        # A different station has to load, which brings both trains
+        self.home.set_config(config_for('G35'))
+        self.step(None, 2)
+        self.assertEqual((self.running(), self.shown()), ([], None))
+        self.step(self.both_ways(train(soon)), 1)
+        self.assertEqual(self.running(), ['N', 'S'])
 
     def click(self, rect):
         return self.home.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=rect.center))
 
     def test_transfer_bullet_appears_only_with_another_line(self):
+        self.home = HomeScreen2(self.home.screen, 60, config_for('F20', 'G'))  # Bergen St, on the F and G
         soon = time.time() + 300 - NOW
         self.step(None, 1)
         self.assertIsNone(self.home.transfer)
@@ -342,14 +518,19 @@ class HomeScreenTests(unittest.TestCase):
 
         trains = {'N': [train(soon), train(soon, 'F', 'Jamaica-179 St', 'F20')]}
         self.step(trains, 1)
-        self.assertEqual(self.home.north_next['bullet'], 'G')
+        self.step(trains, 120)
+        self.assertEqual(self.shown()['bullet'], 'G')
+        self.assertEqual(self.running(), [])
         self.assertEqual(self.home.station_name_surface.get_size(), name_size)  # no shrinking
         kind, changes = self.click(self.home.transfer_rect)
         self.assertEqual((kind, changes['route:id'], changes['station:name']), ('config', 'F', 'Bergen St'))
 
         self.home.set_config(config_for('F20', 'F'))
         self.step(trains, 1)
-        self.assertEqual(self.home.north_next['destination'], 'Jamaica-179 St')
+        self.assertEqual(self.running(), ['N', 'S'])
+        self.assertEqual(self.shown()['bullet'], 'G')
+        self.step(trains, 120)
+        self.assertEqual(self.shown()['destination'], 'Jamaica-179 St')
 
     def test_selected_arrow(self):
         self.assertEqual(self.click(self.home.selected_rect), 'goto:SelectedStationsScreen:HomeScreen')
@@ -372,6 +553,17 @@ class HomeScreenTests(unittest.TestCase):
             self.assertEqual(self.home.transfer[0], list('NQRW'))
             self.assertLess(left + self.home.station_name_surface.get_width(), self.home.transfer_rect.left, name)
             self.assertGreaterEqual(self.home.station_name_surface.get_height(), 20, name)
+
+    def test_metrocards_can_be_turned_off(self):
+        self.home.set_config({**config_for('G35'), 'settings': {'metrocards': False},
+                              'selected_stations': [current_selection(config_for('F20', 'F'))]})
+        self.assertEqual(self.click(self.home.selected_rect)[0], 'config')
+
+    def test_moon_at_night(self):
+        icons = self.home.wpo_icons
+        self.assertIs(self.home.weather_icon('0', True), icons['0'])
+        self.assertIs(self.home.weather_icon('0', False), icons['0_night'])
+        self.assertIs(self.home.weather_icon('63', False), icons['61'])  # rain looks the same
 
     def test_strip_follows_the_downloaded_alerts(self):
         strip = self.home.alert_strip
@@ -408,6 +600,68 @@ class StationSelectTests(unittest.TestCase):
             self.assertEqual(len(screen.station_buttons), count)
         self.assertEqual(screen.handle_event(pygame.event.Event(
             pygame.MOUSEBUTTONDOWN, button=1, pos=screen.return_button.rect.center)), 'goto:HomeScreen')
+
+
+class PreferencesScreenTests(unittest.TestCase):
+    def test_buttons(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        screen = PreferencesScreen(pygame.display.set_mode((800, 480)), 60, {})
+        click = lambda rect: screen.handle_event(
+            pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=rect.center))
+        _, minus, value, plus = screen.rows[0]
+        self.assertEqual(click(plus), ['config', {'settings:train_wait': 4}])
+        self.assertEqual(click(minus), ['config', {'settings:train_wait': 2}])
+        self.assertIsNone(click(value))
+        self.assertEqual(click(screen.reset_rect), ['config', {'settings': {}}])
+        self.assertEqual(click(screen.right_rect), 'pressed')
+        self.assertEqual(click(plus), ['config', {'settings:alert_time': 8}])
+        screen.render()
+        self.assertIsNone(click(screen.rows[4][3]))  # no fifth setting on this page
+        self.assertEqual(click(screen.return_button.rect), 'goto:SettingsScreen')
+
+
+class RowScrollerTests(unittest.TestCase):
+    def tour(self, last, slides):
+        scroller = RowScroller(60, 1)
+        seen = [scroller.position]
+        for _ in range(slides * 110):
+            scroller.update(last)
+            if scroller.position != seen[-1]:
+                seen.append(scroller.position)
+        return seen[:slides + 1]
+
+    def test_goes_to_the_last_train_then_straight_back(self):
+        self.assertEqual(self.tour(5, 8), [2, 3, 4, 5, 2, 3, 4, 5, 2])
+        self.assertEqual(self.tour(3, 3), [2, 3, 2, 3])
+
+    def test_stays_put_with_nothing_more_to_show(self):
+        for last in (0, 1, 2):
+            self.assertEqual(self.tour(last, 3), [2])
+
+    def test_fewer_trains_left(self):
+        scroller = RowScroller(60, 1)
+        scroller.position = 5
+        scroller.update(3)
+        self.assertEqual(scroller.position, 3)
+
+    def test_fades_by_height_as_it_slides(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((800, 480))
+        section = TrainSection((0, 0, 543, 128), 60, {}, 4, 3, 19, pygame.Surface((715, 128)), 1, 2)
+        section.set_trains([], pygame.Surface((1, 1)), at_once=True)
+        block = pygame.Surface((543, 46), pygame.SRCALPHA)
+        block.fill((255, 255, 255))
+        section._row = lambda position: block if position == 2 else pygame.Surface((1, 1), pygame.SRCALPHA)
+        section.scroller.previous, section.scroller.position = 2, 3
+        section.scroller.frame = section.scroller.slide_frames // 2
+        canvas = pygame.Surface((543, 160))
+        section.draw(canvas)
+        column = [canvas.get_at((300, y))[0] for y in range(66, 90)]
+        self.assertEqual(column, sorted(column))  # dimmest at the top
+        self.assertLess(column[4], 80)
+        self.assertEqual(column[-1], 255)
 
 
 class EffectTests(unittest.TestCase):
@@ -517,7 +771,7 @@ class AlertStripTests(unittest.TestCase):
         self.screen = pygame.display.set_mode((800, 480))
         icon = pygame.Surface((64, 64), pygame.SRCALPHA)
         self.strip = AlertStrip((275, 433, 506, 28), 60, {'G': icon},
-                                {'live': icon, 'planned': icon, 'clear': icon})
+                                {'live': icon, 'planned': icon, 'clear': icon}, 6, 80)
 
     def frames_until_next(self):
         start = self.strip.index

@@ -3,6 +3,7 @@ import pygame
 
 from gui.effects import MetroCardRain, PressBurst
 from gui.home_screen2 import HomeScreen2
+from gui.preferences_screen import PreferencesScreen
 from gui.settings_screen import SettingsScreen
 from gui.bullet_select_screen import BulletSelectScreen
 from gui.station_select_screen import SelectedStationsScreen, StationSelectScreen
@@ -79,6 +80,8 @@ class ScreenManager:
             self.current_screen = HomeScreen2(self.screen, self.frame_rate, self.config)
         elif screen_name == "SettingsScreen":
             self.current_screen = SettingsScreen(self.screen, self.frame_rate)
+        elif screen_name == "PreferencesScreen":
+            self.current_screen = PreferencesScreen(self.screen, self.frame_rate, self.config)
         elif screen_name == "BulletSelectScreen":
             self.current_screen = BulletSelectScreen(self.screen, self.frame_rate)
         elif screen_name.startswith("SelectedStationsScreen"):

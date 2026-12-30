@@ -8,15 +8,19 @@ from routes import bullet_key, normalize_route
 class AlertStrip:
     """One line of alerts, shown in turn. Alerts too long to fit scroll sideways."""
 
-    SHOW_TIME = 6.0      # seconds to show an alert that fits
     PAUSE_TIME = 2.0     # seconds to hold still before and after scrolling
-    SCROLL_SPEED = 80    # pixels per second
 
     TEXT_COLOR = (255, 255, 255)
     QUIET_COLOR = (170, 170, 170)
 
-    def __init__(self, rect, frame_rate, bullets, icons):
-        """icons: dict with 'live', 'planned' and 'clear' images"""
+    def __init__(self, rect, frame_rate, bullets, icons, show_time, scroll_speed):
+        """
+        icons: dict with 'live', 'planned' and 'clear' images
+        show_time: seconds to show an alert that fits
+        scroll_speed: pixels per second for alerts that don't
+        """
+        self.show_time = show_time
+        self.scroll_speed = scroll_speed
         self.rect = pygame.Rect(rect)
         self.frame_rate = frame_rate
         self.bullets = bullets
@@ -52,7 +56,7 @@ class AlertStrip:
     def update(self):
         self.frame += 1
         overflow = self._overflow()
-        duration = 2 * self.PAUSE_TIME + overflow / self.SCROLL_SPEED if overflow else self.SHOW_TIME
+        duration = 2 * self.PAUSE_TIME + overflow / self.scroll_speed if overflow else self.show_time
         if self.frame >= duration * self.frame_rate:
             self.frame = 0
             self.index = (self.index + 1) % len(self.items)
@@ -62,7 +66,7 @@ class AlertStrip:
         if icon:
             screen.blit(self.icons[icon], self.icons[icon].get_rect(midleft=self.rect.midleft))
 
-        scrolled = (self.frame / self.frame_rate - self.PAUSE_TIME) * self.SCROLL_SPEED
+        scrolled = (self.frame / self.frame_rate - self.PAUSE_TIME) * self.scroll_speed
         offset = int(min(max(scrolled, 0), self._overflow()))
         area = pygame.Rect(offset, 0, self.text_rect.width, text.get_height())
         screen.blit(text, (self.text_rect.left, self.rect.centery - text.get_height() // 2), area)

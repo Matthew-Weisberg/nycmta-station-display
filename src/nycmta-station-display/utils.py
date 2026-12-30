@@ -143,7 +143,9 @@ def extract_trains(feed, station_ids):
     return dict(trains)
 
 
-def _upcoming(trains, now):
+def upcoming_trains(trains, now=None):
+    """The trains that haven't left yet."""
+    now = time.time() if now is None else now
     return [train for train in trains if train['arrival_time'] >= now - DEPARTED_GRACE]
 
 
@@ -162,7 +164,7 @@ def next_transfer(trains, current_line, now=None):
     lines = defaultdict(set)
     stops = defaultdict(Counter)
     for entries in trains.values():
-        for train in _upcoming(entries, now):
+        for train in upcoming_trains(entries, now):
             group = line_group(train['line'])
             lines[group].add(train['line'])
             stops[group][train['station_id']] += 1
@@ -175,18 +177,9 @@ def next_transfer(trains, current_line, now=None):
     return sorted(lines[group]), stops[group].most_common(1)[0][0]
 
 
-def get_train_text(direction, trains, position, now=None):
-    """
-    Display details for the Nth upcoming train (1 = next), or None if there isn't one.
-    Counts from the current time, so trains drop off as they leave even between downloads.
-    """
+def get_train_text(train, position, now=None):
+    """Display details for a train that is the Nth upcoming one (1 = next)."""
     now = time.time() if now is None else now
-    upcoming = _upcoming(trains.get(direction, []), now)
-
-    if position > len(upcoming):
-        return None
-
-    train = upcoming[position - 1]
     seconds = train['arrival_time'] - now
     return {
         'train_num': position,

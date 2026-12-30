@@ -18,7 +18,7 @@ class SettingsScreen(BaseScreen):
 
         # Colors
         self.SCREEN_BG = (0, 0, 0)
-        self.BANNER_BG = (55, 55, 60)
+        self.BANNER_BG = (0, 0, 0)
         self.BORDER_COLOR = (255, 255, 255)
         self.BORDER_THICKNESS = 2
         self.BUTTON_BG_COLOR = (20, 20, 20)
@@ -29,7 +29,7 @@ class SettingsScreen(BaseScreen):
         self.ICON_TRANSPARENT_BORDER = 15
 
         # Fonts
-        self.banner_font = pygame.font.SysFont("Segoe UI", int(self.BANNER_HEIGHT * 0.60))
+        self.banner_font = pygame.font.SysFont("Helvetica", int(self.BANNER_HEIGHT * 0.46), bold=True)
         self.button_font = pygame.font.SysFont("Helvetica", int(self.BUTTON_HEIGHT * 0.5), bold=True)
 
         # Load and scale images
@@ -47,7 +47,7 @@ class SettingsScreen(BaseScreen):
         )
 
         # Settings Buttons (initial visible set)
-        self.settings_labels = ["Choose Subway Station", "Selected Stations", "Placeholder2", "Placeholder3"]
+        self.settings_labels = ["Choose Subway Station", "Selected Stations", "Display Settings"]
         self.setting_buttons = []
         for i, label in enumerate(self.settings_labels):
             btn = Button(
@@ -79,6 +79,8 @@ class SettingsScreen(BaseScreen):
             return "goto:BulletSelectScreen"
         if self.setting_buttons[1].handle_event(event):
             return "goto:SelectedStationsScreen:SettingsScreen"
+        if self.setting_buttons[2].handle_event(event):
+            return "goto:PreferencesScreen"
         return None
 
     def update(self):

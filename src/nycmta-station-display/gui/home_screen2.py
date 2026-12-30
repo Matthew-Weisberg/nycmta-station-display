@@ -4,11 +4,13 @@ from datetime import datetime
 from alerts import alerts_for
 from selected_stations import current_selection, next_selected, selection_changes
 from gui.alert_strip import AlertStrip
-from gui.gui_utils import crop_transparent_border, draw_banner, draw_train_time, draw_no_train_time, add_transparent_border, render_to_fit, Button
+from gui.gui_utils import crop_transparent_border, draw_banner, add_transparent_border, fill_gaps, render_to_fit, Button
 from gui.base_screen import BaseScreen
+from gui.train_section import TrainSection
+from preferences import get_preference
 from routes import bullet_key
 from stations import complex_of, direction_names, lines_with, most_transfer_lines, selection
-from utils import get_train_text, next_transfer, trains_on
+from utils import next_transfer, trains_on
 
 class HomeScreen2(BaseScreen):
     def __init__(self, 
@@ -27,13 +29,8 @@ class HomeScreen2(BaseScreen):
         self.line_trains = {}    # only the color on display
         self.transfer = None     # what the transfer button leads to, from next_transfer(); None hides it
         self.alerts = None  # alerts for every line; the strip shows only this line's
-        self.num_trains = 4
-        self.curr_train = 2
-        self.old_train = 0
-        self.north_next = None
-        self.south_next = None
-        self.north_following = None
-        self.south_following = None
+        self.has_data = False      # whether set_data has been called yet
+        self.behind_cards = False  # MetroCards are hiding the next change, so no train is needed
 
         # Layout constants
         self.BANNER_HEIGHT = int(self.HEIGHT * 0.12)
@@ -46,24 +43,17 @@ class HomeScreen2(BaseScreen):
 
         # Colors
         self.SCREEN_BG = (0, 0, 0)
-        self.BANNER_BG = (55, 55, 60)
+        self.BANNER_BG = (0, 0, 0)
+        self.LABEL_COLOR = (170, 170, 170)  # labels and headers; values are white
         self.BORDER_COLOR = (255, 255, 255)
         self.BORDER_THICKNESS = 2
-
-        self.ICON_TRANSPARENT_BORDER = 20
-
-        # Train speed
-        self.first_pass = True
-        self.counter = 0
-        self.TRAIN_SPEED = 2.0  # seconds to cross screen
-        self.TRAIN_WAIT_TIME = 3.0 # seconds before next train
 
         self.divider = int(self.WEATHER_SPLIT * self.WIDTH)
         self.train_screen_width = self.WIDTH - self.divider
         self.weather_background_rect = pygame.Rect(0, self.BANNER_HEIGHT + self.BORDER_THICKNESS, self.divider, self.HEIGHT - (self.BANNER_HEIGHT + self.BORDER_THICKNESS))
 
         # Fonts
-        self.banner_font = pygame.font.SysFont("Segoe UI", int(self.BANNER_HEIGHT * 0.60), bold=False)
+        self.banner_font = pygame.font.SysFont("Helvetica", int(self.BANNER_HEIGHT * 0.46), bold=True)
 
         self.PAGE_SELECT_BUTTON_HEIGHT = int(self.STATION_NAME_HEIGHT * 0.8)
 
@@ -77,16 +67,26 @@ class HomeScreen2(BaseScreen):
                   self.ALERTS_HEIGHT),
             frame_rate=frame_rate,
             bullets=self.bullets,
-            icons=self.alert_icons
+            icons=self.alert_icons,
+            show_time=get_preference(config, 'alert_time'),
+            scroll_speed=get_preference(config, 'alert_speed')
         )
 
-        # --- Larger text behind trains ---
-        self.train_time_font_size = int(self.train_height * 0.4)
-        self.train_time_font = pygame.font.SysFont("Helvetica", self.train_time_font_size)
-
-        # Train positions
-        self.train1_x = -self.train_width + self.divider
-        self.train2_x = self.WIDTH
+        first_top = self.BANNER_HEIGHT + self.STATION_NAME_HEIGHT + 2 * self.SPACER
+        self.sections = {
+            direction: TrainSection(
+                rect=(self.divider, top, self.train_screen_width, self.train_height),
+                frame_rate=frame_rate,
+                bullets=self.bullets,
+                trains_shown=get_preference(config, 'trains_shown'),
+                show_time=get_preference(config, 'train_wait'),
+                margin=self.SPACER,
+                train_image=image,
+                heading=heading,
+                crossing_time=get_preference(config, 'train_crossing'))
+            for direction, top, image, heading in (
+                ('N', first_top, self.train_flipped, 1),
+                ('S', first_top + self.train_height + self.SPACER, self.train_image, -1))}
 
         self.settings_button = Button(
             text=None,  # icon-only button
@@ -96,7 +96,7 @@ class HomeScreen2(BaseScreen):
             bg_color=self.BANNER_BG,
             text_color=(255, 255, 255),
             hover_color=self.BANNER_BG,
-            icon=self.gear_icon  # must be a pygame.Surface
+            icon=self.settings_icon  # must be a pygame.Surface
         )
 
         # Right of the station name: the lines of the next transfer, then the arrow for selected stations
@@ -106,6 +106,7 @@ class HomeScreen2(BaseScreen):
         self.selected_rect = self.arrow_icon_right.get_rect(midright=(self.WIDTH - self.SPACER, self.name_y))
         self.transfer_right = self.selected_rect.left - self.SPACER
         self.refresh_station()
+        self.refresh_sections(at_once=True)
 
 # ============================================================================
 
@@ -147,18 +148,28 @@ class HomeScreen2(BaseScreen):
             "Weather unavailable", True, (220, 220, 220))
 
     def set_config(self, config):
-        moved = selection_changes(current_selection(config)) != selection_changes(current_selection(self.config))
-        self.config = config
-        if moved:
-            self.north_next = self.south_next = None
-            self.north_following = self.south_following = None
+        old, self.config = self.config, config
+        moved = selection_changes(current_selection(config)) != selection_changes(current_selection(old))
         self.refresh_station()
         self.refresh_alerts()
 
+        # A transfer: the trains are already here. For any other station, set_data brings them.
+        if moved and old['station']['id'] in complex_of(config['station']['id']):
+            self.refresh_sections(run_train=not self.behind_cards, at_once=self.behind_cards)
+        self.behind_cards = False
+
     def set_data(self, trains, weather, alerts):
         if trains is not self.trains:
+            first_load = not self.trains
             self.trains = trains
             self.refresh_station()
+            if not trains or not self.has_data:
+                # Loading, unavailable, or already loaded when this screen opened
+                self.refresh_sections(at_once=True)
+            else:
+                self.refresh_sections(run_train=first_load)
+        self.has_data = True
+
         if alerts is not self.alerts:
             self.alerts = alerts
             self.refresh_alerts()
@@ -167,9 +178,13 @@ class HomeScreen2(BaseScreen):
             if weather is not None:
                 self.prepare_weather()
 
-        # Fill in as soon as trains arrive instead of waiting for the next animation
-        if not (self.north_next or self.south_next):
-            self.refresh_train_text()
+    def refresh_sections(self, **how):
+        """Pass on the latest trains; `how` they appear is described in TrainSection.set_trains."""
+        header_font = pygame.font.SysFont("Helvetica", int(self.train_height * 0.14), bold=True)
+        names = direction_names(self.config['station']['id'])
+        for direction, section in self.sections.items():
+            section.set_trains(None if self.trains is None else self.line_trains.get(direction, []),
+                               header_font.render(names[direction], True, self.LABEL_COLOR), **how)
 
     def refresh_station(self):
         """Work out which transfer to offer, and draw the station name to fit beside the buttons."""
@@ -185,10 +200,6 @@ class HomeScreen2(BaseScreen):
         if self.transfer:
             self.transfer_icon = self.draw_transfer_icon(self.transfer[0], room)
             self.transfer_rect = self.transfer_icon.get_rect(midright=(self.transfer_right, self.name_y))
-
-        header_font = pygame.font.SysFont("Helvetica", int(self.train_height * 0.14), bold=True)
-        self.direction_headers = {direction: header_font.render(name, True, (170, 170, 170))
-                                  for direction, name in direction_names(station_id).items()}
 
         self.station_name_surface = render_to_fit(
             self.config['station']['name'], "Helvetica", int(self.STATION_NAME_HEIGHT * 0.99),
@@ -215,24 +226,22 @@ class HomeScreen2(BaseScreen):
         self.alert_strip.set_alerts(None if self.alerts is None else alerts_for(
             self.alerts, self.lines, self.config['station']['id']))
 
-    def refresh_train_text(self):
-        following = max(self.old_train, 2)
-        self.north_next = get_train_text('N', self.line_trains, 1)
-        self.south_next = get_train_text('S', self.line_trains, 1)
-        self.north_following = get_train_text('N', self.line_trains, following)
-        self.south_following = get_train_text('S', self.line_trains, following)
+    def weather_icon(self, code, is_day):
+        """Icon for a weather code, with a moon in place of the sun at night."""
+        name = self.wpo_conversion.get(code, code)
+        if not is_day and f"{name}_night" in self.wpo_icons:
+            name = f"{name}_night"
+        return self.wpo_icons[name]
 
     def prepare_weather(self):
         """Draw the weather text and icons once per download; render() only places them."""
         self.weather_current, self.weather_hourly, self.weather_daily = self.weather
 
-        wpo = self.weather_current['weather_code']
-        wpo = self.wpo_conversion.get(wpo, wpo)
-        self.weather_image = self.wpo_icons[wpo]
+        self.weather_image = self.weather_icon(self.weather_current['weather_code'], self.weather_current['is_day'])
 
         self.curr_temp = self.weather_current['temperature_2m']
         self.real_feel = self.weather_current['apparent_temperature']
-        self.precip = self.weather_daily.at[0, 'precipitation_max']
+        self.precip = self.weather_current['rain_chance']
         self.humid = self.weather_current['relative_humidity_2m']
         self.wind = self.weather_current['wind_speed_10m']
         self.uv = self.weather_daily.at[0, 'uv_index_category']
@@ -245,18 +254,18 @@ class HomeScreen2(BaseScreen):
         self.weather_image = pygame.transform.smoothscale(self.weather_image, (target_width, self.weather_icon_size))
         
         # FONTS ------------------------------------------------------
-        curr_temp_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.5), bold=False)
-        curr_unit_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.25), bold=False)
-        real_feel_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15), bold=False, italic=False)
-        stat_desc_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.12), bold=False, italic=False)
-        curr_stat_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15), bold=False)
-        daily_desc_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.11), bold=False, italic=False)
-        daily_value_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.13), bold=False)
+        curr_temp_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.5), bold=True)
+        curr_unit_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.25), bold=True)
+        real_feel_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15), bold=True)
+        stat_desc_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.13), bold=True)
+        curr_stat_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.14), bold=True)
+        daily_desc_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.13), bold=True)
+        daily_value_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15), bold=True)
 
         # CURRENT ------------------------------------------------------
         self.curr_temp_surface = curr_temp_font.render(self.curr_temp, True, (255, 255, 255))
-        self.curr_unit_surface = curr_unit_font.render('°F', True, (255, 255, 255))
-        self.real_feel_surface = real_feel_font.render(f'Feels like {self.real_feel}°', True, (220, 220, 220))
+        self.curr_unit_surface = curr_unit_font.render(self.weather_current['temperature_unit'], True, (255, 255, 255))
+        self.real_feel_surface = real_feel_font.render(f'Feels like {self.real_feel}°', True, self.LABEL_COLOR)
         
         # HOURLY ------------------------------------------------------
         self.hourly_stats = []
@@ -278,12 +287,10 @@ class HomeScreen2(BaseScreen):
         for index, row in self.weather_hourly.iterrows():
             hour = curr_stat_font.render(row['hour_label'], True, (255, 255, 255)) 
             
-            wpo = row['weather_code']
-            wpo = self.wpo_conversion.get(wpo, wpo)
-            icon = self.wpo_icons[wpo]
+            icon = self.weather_icon(row['weather_code'], row['is_day'])
             icon = pygame.transform.smoothscale(add_transparent_border(icon, HOURLY_TRANSPARENT_BORDER), (target_width, target_height))
 
-            temp = stat_desc_font.render(f"{round(row['temperature_2m'])}°F", True, (255, 255, 255)) 
+            temp = stat_desc_font.render(f"{round(row['temperature_2m'])}{self.weather_current['temperature_unit']}", True, (255, 255, 255)) 
             precip = stat_desc_font.render(f"{round(row['max_precip_last_hour'])}%", True, (255, 255, 255)) 
 
             self.hourly_stats.append([hour, icon, temp, hourly_precip_icon, precip])
@@ -292,17 +299,17 @@ class HomeScreen2(BaseScreen):
         self.stats_rows = 2
         self.stats_cols = 3
 
-        precip_desc_surface = daily_desc_font.render(f'Precipitation', True, (220, 220, 220))
-        humid_desc_surface = daily_desc_font.render(f'Humidity', True, (220, 220, 220))
-        uv_desc_surface =  daily_desc_font.render(f'UV Index', True, (220, 220, 220))
-        wind_desc_surface = daily_desc_font.render(f'Wind Speed', True, (220, 220, 220))
-        sunrise_desc_surface = daily_desc_font.render(f'Sunrise', True, (220, 220, 220))
-        sunset_desc_surface =  daily_desc_font.render(f'Sunset', True, (220, 220, 220)) 
+        precip_desc_surface = daily_desc_font.render('Rain', True, self.LABEL_COLOR)
+        humid_desc_surface = daily_desc_font.render('Humidity', True, self.LABEL_COLOR)
+        uv_desc_surface =  daily_desc_font.render('UV', True, self.LABEL_COLOR)
+        wind_desc_surface = daily_desc_font.render('Wind', True, self.LABEL_COLOR)
+        sunrise_desc_surface = daily_desc_font.render('Sunrise', True, self.LABEL_COLOR)
+        sunset_desc_surface =  daily_desc_font.render('Sunset', True, self.LABEL_COLOR) 
 
         precip_value_surface = daily_value_font.render(f'{self.precip}%', True, (255, 255, 255))
         humid_value_surface = daily_value_font.render(f'{self.humid}%', True, (255, 255, 255))
         uv_value_surface =  daily_value_font.render(f'{self.uv}', True, (255, 255, 255))
-        wind_value_surface = daily_value_font.render(f'{self.wind} mph', True, (255, 255, 255))
+        wind_value_surface = daily_value_font.render(f'{round(float(self.wind))} mph', True, (255, 255, 255))
         sunrise_value_surface = daily_value_font.render(f'{self.sunrise}', True, (255, 255, 255))
         sunset_value_surface =  daily_value_font.render(f'{self.sunset}', True, (255, 255, 255))
 
@@ -335,9 +342,9 @@ class HomeScreen2(BaseScreen):
 
         # Load icon for banner
         icons_dir = os.path.join(assets_dir, "icons")
-        gear_path = os.path.join(icons_dir, "gear_filled.png")
-        self.gear_icon = pygame.image.load(gear_path).convert_alpha()
-        self.gear_icon = add_transparent_border(self.gear_icon, self.ICON_TRANSPARENT_BORDER)
+        settings_path = os.path.join(icons_dir, "settings_entrance.png")
+        self.settings_icon = pygame.image.load(settings_path).convert_alpha()
+        self.settings_icon = add_transparent_border(self.settings_icon, 12)
 
         # load icon for next progressing to next station
         arrow_path = os.path.join(icons_dir, "arrow_subway.png")
@@ -359,7 +366,8 @@ class HomeScreen2(BaseScreen):
         orig_width, orig_height = train_image.get_size()
         scale_factor = self.TRAIN_HEIGHT / orig_height
         target_width = int(orig_width * scale_factor)
-        self.train_image = pygame.transform.smoothscale(train_image, (target_width, self.TRAIN_HEIGHT))
+        self.train_image = fill_gaps(
+            pygame.transform.smoothscale(train_image, (target_width, self.TRAIN_HEIGHT)), self.SCREEN_BG)
        
         # Create a flipped version of the train to run in the opposite direction
         self.train_flipped = pygame.transform.flip(self.train_image, True, False)
@@ -428,7 +436,10 @@ class HomeScreen2(BaseScreen):
 
             if self.selected_rect.inflate(16, 20).collidepoint(event.pos):
                 station = next_selected(self.config)
+                if station and not get_preference(self.config, 'metrocards'):
+                    return ["config", selection_changes(station)]
                 if station:
+                    self.behind_cards = True
                     # Cards fall on the train side only: right of the weather, below the banner
                     top = self.BANNER_HEIGHT + self.BORDER_THICKNESS
                     area = pygame.Rect(self.divider + 1, top, self.WIDTH - self.divider - 1, self.HEIGHT - top)
@@ -440,32 +451,13 @@ class HomeScreen2(BaseScreen):
     def update(self):
         self.alert_strip.update()
 
-        pixels_per_frame = (self.train_screen_width + 2 * self.train_width) // (self.TRAIN_SPEED * self.frame_rate)
-        waiting_frames = self.TRAIN_WAIT_TIME * self.frame_rate
-        self.train1_x += pixels_per_frame
-        self.train2_x -= pixels_per_frame
-
-        if self.old_train != self.curr_train and self.train1_x < self.divider and self.train1_x + self.train_width > self.WIDTH:
-            self.old_train = self.curr_train
-            self.refresh_train_text()
-            self.refresh_alerts()  # some may have started or ended since the last download
-
-        if self.train1_x > self.WIDTH:
-            if self.first_pass:
-                self.first_pass = False
-            self.counter += 1
-            if self.counter >= waiting_frames:
-                self.train1_x = -self.train_width + self.divider
-                self.train2_x = self.WIDTH
-                self.counter = 0  
-                self.curr_train += 1
-                if self.curr_train > self.num_trains:
-                    self.curr_train = 2 
+        for section in self.sections.values():
+            section.update()
 
     def render(self):
         self.screen.fill(self.SCREEN_BG)
 
-        now_str = datetime.now().strftime("%A, %B %d     %I:%M %p")
+        now = datetime.now()
 
         draw_banner(
             screen=self.screen,
@@ -475,74 +467,17 @@ class HomeScreen2(BaseScreen):
             banner_background_color=self.BANNER_BG,
             banner_border_color=self.BORDER_COLOR,
             banner_border_thickness=self.BORDER_THICKNESS,
-            left_text="",
-            center_text=now_str,
-            right_text="",
+            left_text=f"{now:%A, %B} {now.day}",
+            center_text="",
+            right_text=f"{now:%I:%M %p}".lstrip("0"),
             right_button=self.settings_button
         )
-
-        train1_y = self.BANNER_HEIGHT + self.STATION_NAME_HEIGHT + 2 * self.SPACER
-        train2_y = train1_y + self.train_height + self.SPACER
-
-        # --- Background rectangles behind text ---
-        bg_rect_height = self.train_height
-
-        # Placeholder y-values; adjust as needed
-        rect1_y = self.BANNER_HEIGHT + self.BORDER_THICKNESS + self.STATION_NAME_HEIGHT + 2 * self.SPACER
-        rect2_y = rect1_y + self.train_height + self.SPACER
 
         self.screen.blit(self.station_name_surface, self.station_name_surface.get_rect(
             midleft=(self.divider + self.SPACER, self.name_y)))
 
-        if self.first_pass:
-            train1_rect = pygame.Rect(self.train1_x, rect1_y, self.train_width + self.WIDTH, bg_rect_height)
-            train2_rect = pygame.Rect(0, rect2_y, self.train2_x + self.train_width, bg_rect_height)
-        else:
-            train1_rect = pygame.Rect(self.train1_x, rect1_y, self.train_width, bg_rect_height)
-            train2_rect = pygame.Rect(self.train2_x, rect2_y, self.train_width, bg_rect_height)
-
-        
-        # --- Direction headers, each with a line out to the right edge ---
-        for direction, top in (('N', train1_y), ('S', train2_y)):
-            header = self.direction_headers[direction]
-            header_rect = header.get_rect(midleft=(self.divider + self.SPACER, top + self.train_height // 10))
-            self.screen.blit(header, header_rect)
-            pygame.draw.line(self.screen, (70, 70, 70), (header_rect.right + 10, header_rect.centery),
-                             (self.WIDTH - self.SPACER, header_rect.centery))
-
-        following = max(self.old_train, 2)
-        for train, position, y in (
-            (self.north_next, 1, train1_y + 4 * self.train_height // 10),
-            (self.north_following, following, train1_y + 8 * self.train_height // 10),
-            (self.south_next, 1, train2_y + 4 * self.train_height // 10),
-            (self.south_following, following, train2_y + 8 * self.train_height // 10),
-        ):
-            if train:
-                draw_train_time(screen=self.screen,
-                                screen_width=self.WIDTH,
-                                train_height=self.train_height,
-                                text_y_center=y,
-                                curr_train=train['train_num'],
-                                destination=train['destination'],
-                                minutes_to_arrival=train['minutes'],
-                                bullet=train['bullet'],
-                                bullets_dict=self.bullets,
-                                divider=self.divider)
-            else:
-                draw_no_train_time(screen=self.screen,
-                                   screen_width=self.WIDTH,
-                                   train_height=self.train_height,
-                                   text_y_center=y,
-                                   curr_train=position,
-                                   divider=self.divider,
-                                   message="Loading..." if self.trains is None else "No train info available")
-
-        pygame.draw.rect(self.screen, self.SCREEN_BG, train1_rect)
-        pygame.draw.rect(self.screen, self.SCREEN_BG, train2_rect)
-
-        # --- Draw trains on top ---
-        self.screen.blit(self.train_flipped, (self.train1_x, train1_y))
-        self.screen.blit(self.train_image, (self.train2_x, train2_y))
+        for section in self.sections.values():
+            section.draw(self.screen)
 
         self.alert_strip.draw(self.screen)
 
@@ -553,7 +488,7 @@ class HomeScreen2(BaseScreen):
 
         # pygame.draw.rect(self.screen, self.WEATHER_BG, self.weather_background_rect)
         pygame.draw.rect(self.screen, self.WEATHER_BG, self.weather_background_rect)
-        pygame.draw.line(self.screen, self.BORDER_COLOR, (self.divider, self.BANNER_HEIGHT + self.BORDER_THICKNESS), (self.divider, self.HEIGHT), 1)
+        pygame.draw.line(self.screen, (70, 70, 70), (self.divider, self.BANNER_HEIGHT + self.BORDER_THICKNESS), (self.divider, self.HEIGHT), 1)
 
         # ----------------------------------------------------------
         # ----------------- WEATHER SECTION ------------------------

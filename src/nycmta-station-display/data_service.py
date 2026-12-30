@@ -5,6 +5,7 @@ import time
 
 from alerts import fetch_alerts
 from open_meteo_connector import OpenMeteoConnector
+from preferences import get_preference
 from stations import complex_of
 from utils import TrainFetcher
 
@@ -17,7 +18,10 @@ class _Source:
     """One kind of data: how to download it, how often, and how long it stays usable."""
 
     def __init__(self, name, key, fetch, interval, retry, max_age):
-        """key(config): the part of the config this data depends on"""
+        """
+        key(config): the part of the config this data depends on
+        interval(config): seconds between downloads
+        """
         self.name = name
         self.key = key
         self.fetch = fetch
@@ -36,7 +40,8 @@ class _Source:
 class DataService:
     def __init__(self, config, fetch_trains=None, fetch_weather=None, fetch_alerts=fetch_alerts):
         fetch_trains = fetch_trains or TrainFetcher().fetch
-        fetch_weather = fetch_weather or (lambda lat, lon: OpenMeteoConnector(lat, lon).get_response())
+        fetch_weather = fetch_weather or (
+            lambda lat, lon, unit: OpenMeteoConnector(lat, lon, temperature_unit=unit).get_response())
 
         self._config = config
         self._lock = threading.Lock()
@@ -48,18 +53,20 @@ class DataService:
             # Connected stations are downloaded together, so moving between them needs no download
             key=lambda c: complex_of(c['station']['id']),
             fetch=lambda c: fetch_trains(c['station']['id']),
-            interval=15, retry=15, max_age=5 * 60)
+            interval=lambda c: get_preference(c, 'train_refresh'), retry=15, max_age=5 * 60)
         self._weather = _Source(
             "Weather",
             # To about a kilometer: stations closer than that share their weather
-            key=lambda c: tuple(round(float(c['station'][k]), 2) for k in ('latitude', 'longitude')),
-            fetch=lambda c: fetch_weather(c['station']['latitude'], c['station']['longitude']),
-            interval=10 * 60, retry=60, max_age=2 * 60 * 60)
+            key=lambda c: (round(float(c['station']['latitude']), 2), round(float(c['station']['longitude']), 2),
+                           get_preference(c, 'temperature')),
+            fetch=lambda c: fetch_weather(c['station']['latitude'], c['station']['longitude'],
+                                          get_preference(c, 'temperature')),
+            interval=lambda c: get_preference(c, 'weather_refresh') * 60, retry=60, max_age=2 * 60 * 60)
         self._alerts = _Source(
             "Alert",
             key=lambda c: None,  # one download covers every line
             fetch=lambda c: fetch_alerts(),
-            interval=60, retry=30, max_age=15 * 60)
+            interval=lambda c: 60, retry=30, max_age=15 * 60)
 
     def start(self):
         for source in (self._trains, self._weather, self._alerts):
@@ -78,7 +85,10 @@ class DataService:
                      if source.key(old) != source.key(config)]
             if self._trains in stale:
                 self._trains.clear()  # weather stays up until the new forecast arrives
-        for source in stale:
+            # Also start over any source whose schedule changed, rather than finish the old wait
+            rescheduled = [source for source in (self._trains, self._weather, self._alerts)
+                           if source.interval(old) != source.interval(config)]
+        for source in stale + rescheduled:
             source.wake.set()
 
     def trains(self):
@@ -119,7 +129,7 @@ class DataService:
                 source.value = value
                 source.tried = True
                 source.updated_at = time.monotonic()
-        return source.interval
+        return source.interval(config)
 
     def _run(self, source):
         while not self._stopping.is_set():

@@ -7,15 +7,26 @@ import platform
 
 REQUEST_TIMEOUT = 10  # seconds
 
+def rain_chance_today(hourly, now):
+    """Highest chance of rain or snow (%) from now until midnight."""
+    # Each hour's figure covers the hour before it, so midnight's is the last one for today
+    midnight = now.normalize() + pd.DateOffset(days=1)
+    chances = hourly.loc[(hourly["date"] > now) & (hourly["date"] <= midnight), "precipitation_probability"]
+    highest = chances.max()
+    return 0 if pd.isna(highest) else int(highest)
+
+
 class OpenMeteoConnector():
     def __init__(self,
                  latitude,
                  longitude,
                  timezone="America/New_York",
-                 temperature_unit="fahrenheit",
+                 temperature_unit="°F",
                  wind_speed_unit="mph",
                  precipitation_units="inch"):
             
+        self.temperature_unit = temperature_unit
+
         # DataService decides when to download and retry, so no caching here
         self.openmeteo = openmeteo_requests.Client()
 
@@ -25,13 +36,13 @@ class OpenMeteoConnector():
         self.params = {
             "latitude": latitude,
             "longitude": longitude,
-            "daily": ["uv_index_max", "sunset", "sunrise", "precipitation_probability_max"],
-            "hourly": ["weather_code", "temperature_2m", "precipitation_probability"],
-            "current": ["temperature_2m", "weather_code", "apparent_temperature", "relative_humidity_2m", "precipitation", "wind_speed_10m"],
+            "daily": ["uv_index_max", "sunset", "sunrise"],
+            "hourly": ["weather_code", "temperature_2m", "precipitation_probability", "is_day"],
+            "current": ["temperature_2m", "weather_code", "apparent_temperature", "relative_humidity_2m", "precipitation", "wind_speed_10m", "is_day"],
             "timezone": timezone,
             "forecast_days": 2,
             "wind_speed_unit": wind_speed_unit,
-            "temperature_unit": temperature_unit,
+            "temperature_unit": "celsius" if temperature_unit == "°C" else "fahrenheit",
             "precipitation_unit": precipitation_units
         }
 
@@ -58,7 +69,9 @@ class OpenMeteoConnector():
             "apparent_temperature" : str(round(current_apparent_temperature)),
             "relative_humidity_2m" : str(round(current_relative_humidity_2m)),
             "precipitation" : str(round(current_precipitation)),
-            "wind_speed_10m" : str(round(current_wind_speed_10m, 1))
+            "wind_speed_10m" : str(round(current_wind_speed_10m, 1)),
+            "temperature_unit" : self.temperature_unit,
+            "is_day" : bool(current.Variables(6).Value())
         }
 
         # Process hourly data. The order of variables needs to be the same as requested.
@@ -83,11 +96,13 @@ class OpenMeteoConnector():
         hourly_data["weather_code"] = hourly_weather_code
         hourly_data["temperature_2m"] = hourly_temperature_2m
         hourly_data["precipitation_probability"] = hourly_precipitation_probability
+        hourly_data["is_day"] = hourly.Variables(3).ValuesAsNumpy().astype(bool)
 
         hourly_dataframe = pd.DataFrame(data = hourly_data)
 
         # Get current time rounded to nearest hour
         now = pd.Timestamp.now(tz=self.params["timezone"])
+        current_data["rain_chance"] = rain_chance_today(hourly_dataframe, now)
         minute = now.minute
         if minute < 30:
             rounded = now.replace(minute=0, second=0, microsecond=0)
@@ -135,7 +150,6 @@ class OpenMeteoConnector():
         daily_uv_index_max = daily.Variables(0).ValuesAsNumpy()
         daily_sunset = daily.Variables(1).ValuesInt64AsNumpy()
         daily_sunrise = daily.Variables(2).ValuesInt64AsNumpy()
-        daily_precipitation_max = daily.Variables(3).ValuesAsNumpy()
 
         daily_data = {"date": pd.date_range(
             start = pd.to_datetime(daily.Time(), unit = "s", utc = True),
@@ -147,7 +161,6 @@ class OpenMeteoConnector():
         daily_data["uv_index_max"] = daily_uv_index_max
         daily_data["sunset"] = daily_sunset
         daily_data["sunrise"] = daily_sunrise
-        daily_data['precipitation_max'] = daily_precipitation_max.astype(int)
 
         daily_dataframe = pd.DataFrame(data = daily_data)
 

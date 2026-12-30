@@ -252,3 +252,19 @@ def add_transparent_border(image, padding):
     new_image.fill((0, 0, 0, 0))
     new_image.blit(image, (padding, padding))
     return new_image
+
+# -----------------------------------------------------------------------------------------------------------------
+#   Function:   fill_gaps
+#   Description: Fills see-through gaps inside a picture's outline (such as between a train's wheels),
+#                leaving everything outside the outline transparent
+# -----------------------------------------------------------------------------------------------------------------
+def fill_gaps(image, color):
+    filled = pygame.Surface(image.get_size(), pygame.SRCALPHA)
+    mask = pygame.mask.from_surface(image)
+    width, height = image.get_size()
+    for y in range(height):
+        solid = [x for x in range(width) if mask.get_at((x, y))]
+        if solid:
+            filled.fill(color, (solid[0], y, solid[-1] - solid[0] + 1, 1))
+    filled.blit(image, (0, 0))
+    return filled
