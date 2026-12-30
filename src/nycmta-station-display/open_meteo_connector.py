@@ -28,7 +28,7 @@ class OpenMeteoConnector():
         self.params = {
             "latitude": latitude,
             "longitude": longitude,
-            "daily": ["uv_index_max", "sunset", "sunrise"],
+            "daily": ["uv_index_max", "sunset", "sunrise", "precipitation_probability_max"],
             "hourly": ["weather_code", "temperature_2m", "precipitation_probability"],
             "current": ["temperature_2m", "weather_code", "apparent_temperature", "relative_humidity_2m", "precipitation", "wind_speed_10m"],
             "timezone": timezone,
@@ -148,6 +148,7 @@ class OpenMeteoConnector():
         daily_uv_index_max = daily.Variables(0).ValuesAsNumpy()
         daily_sunset = daily.Variables(1).ValuesInt64AsNumpy()
         daily_sunrise = daily.Variables(2).ValuesInt64AsNumpy()
+        daily_precipitation_max = daily.Variables(3).ValuesAsNumpy()
 
         daily_data = {"date": pd.date_range(
             start = pd.to_datetime(daily.Time(), unit = "s", utc = True),
@@ -159,6 +160,7 @@ class OpenMeteoConnector():
         daily_data["uv_index_max"] = daily_uv_index_max
         daily_data["sunset"] = daily_sunset
         daily_data["sunrise"] = daily_sunrise
+        daily_data['precipitation_max'] = daily_precipitation_max.astype(int)
 
         daily_dataframe = pd.DataFrame(data = daily_data)
         print(daily_dataframe)

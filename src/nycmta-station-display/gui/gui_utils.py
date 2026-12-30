@@ -163,7 +163,7 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
     font_minute = pygame.font.SysFont("helvetica", font_size_minute, bold=True)
 
     # Format minutes
-    minutes_to_arrival = f' {minutes_to_arrival}' if len(str(minutes_to_arrival)) == 1 else minutes_to_arrival
+    minutes_to_arrival = f'  {minutes_to_arrival}' if len(str(minutes_to_arrival)) == 1 else minutes_to_arrival
 
     # Render main text surfaces
     train_surf = font_train_time.render(f"{curr_train}.", True, WHITE)

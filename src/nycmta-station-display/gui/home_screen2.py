@@ -162,7 +162,7 @@ class HomeScreen2(BaseScreen):
 
         self.curr_temp = self.weather_current['temperature_2m']
         self.real_feel = self.weather_current['apparent_temperature']
-        self.precip = self.weather_current['precipitation']
+        self.precip = self.weather_daily.at[0, 'precipitation_max']
         self.humid = self.weather_current['relative_humidity_2m']
         self.wind = self.weather_current['wind_speed_10m']
         self.uv = self.weather_daily.at[0, 'uv_index_category']
