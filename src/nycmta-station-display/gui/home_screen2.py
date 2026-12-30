@@ -2,10 +2,13 @@ import pygame
 import os
 from datetime import datetime
 from alerts import alerts_for
+from selected_stations import current_selection, next_selected, selection_changes
 from gui.alert_strip import AlertStrip
-from gui.gui_utils import crop_transparent_border, draw_banner, draw_train_time, draw_no_train_time, add_transparent_border, Button
+from gui.gui_utils import crop_transparent_border, draw_banner, draw_train_time, draw_no_train_time, add_transparent_border, render_to_fit, Button
 from gui.base_screen import BaseScreen
-from utils import get_train_text
+from routes import bullet_key
+from stations import complex_of, direction_names, lines_with, most_transfer_lines, selection
+from utils import get_train_text, next_transfer, trains_on
 
 class HomeScreen2(BaseScreen):
     def __init__(self, 
@@ -20,7 +23,9 @@ class HomeScreen2(BaseScreen):
         self.config = config
         self.weather = None  # set by set_data once downloaded
 
-        self.trains = {}
+        self.trains = None       # every line at this station; None while loading
+        self.line_trains = {}    # only the color on display
+        self.transfer = None     # what the transfer button leads to, from next_transfer(); None hides it
         self.alerts = None  # alerts for every line; the strip shows only this line's
         self.num_trains = 4
         self.curr_train = 2
@@ -60,8 +65,6 @@ class HomeScreen2(BaseScreen):
         # Fonts
         self.banner_font = pygame.font.SysFont("Segoe UI", int(self.BANNER_HEIGHT * 0.60), bold=False)
 
-        self.station_name_font = pygame.font.SysFont("Helvetica", int(self.STATION_NAME_HEIGHT * 0.99), bold=True)
-
         self.PAGE_SELECT_BUTTON_HEIGHT = int(self.STATION_NAME_HEIGHT * 0.8)
 
         # Load and scale images
@@ -96,31 +99,13 @@ class HomeScreen2(BaseScreen):
             icon=self.gear_icon  # must be a pygame.Surface
         )
 
-        # Arrow Buttons
-        arrow_button_size = (self.PAGE_SELECT_BUTTON_HEIGHT, self.PAGE_SELECT_BUTTON_HEIGHT)
-
-        # Desired center y value
-        y = self.BANNER_HEIGHT + self.BORDER_THICKNESS + self.SPACER + self.STATION_NAME_HEIGHT // 2
-        arrow_padding = self.SPACER
-
-        # Initial top-left guess for button (y will be corrected)
-        self.next_station_button = Button(
-            text=None,
-            pos=(self.WIDTH - arrow_padding - arrow_button_size[0], 0),  # y is temporary
-            size=arrow_button_size,
-            font=self.banner_font,
-            bg_color=self.SCREEN_BG,
-            text_color=(255, 255, 255),
-            hover_color=self.SCREEN_BG,
-            icon=self.arrow_icon_right
-        )
-
-        # Vertically center the button at your desired y
-        self.next_station_button.rect.centery = y
-
-        # Recenter the icon inside the button (if needed)
-        if self.next_station_button.icon_rect:
-            self.next_station_button.icon_rect.center = self.next_station_button.rect.center
+        # Right of the station name: the lines of the next transfer, then the arrow for selected stations
+        self.icon_size = self.PAGE_SELECT_BUTTON_HEIGHT
+        self.name_y = self.BANNER_HEIGHT + self.BORDER_THICKNESS + self.SPACER + self.STATION_NAME_HEIGHT // 2
+        self.arrow_icon_right = pygame.transform.smoothscale(self.arrow_icon_right, (self.icon_size, self.icon_size))
+        self.selected_rect = self.arrow_icon_right.get_rect(midright=(self.WIDTH - self.SPACER, self.name_y))
+        self.transfer_right = self.selected_rect.left - self.SPACER
+        self.refresh_station()
 
 # ============================================================================
 
@@ -161,8 +146,19 @@ class HomeScreen2(BaseScreen):
         self.weather_message = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15)).render(
             "Weather unavailable", True, (220, 220, 220))
 
+    def set_config(self, config):
+        moved = selection_changes(current_selection(config)) != selection_changes(current_selection(self.config))
+        self.config = config
+        if moved:
+            self.north_next = self.south_next = None
+            self.north_following = self.south_following = None
+        self.refresh_station()
+        self.refresh_alerts()
+
     def set_data(self, trains, weather, alerts):
-        self.trains = trains
+        if trains is not self.trains:
+            self.trains = trains
+            self.refresh_station()
         if alerts is not self.alerts:
             self.alerts = alerts
             self.refresh_alerts()
@@ -171,20 +167,60 @@ class HomeScreen2(BaseScreen):
             if weather is not None:
                 self.prepare_weather()
 
-        # Fill in as soon as the first trains arrive instead of waiting for the next animation
-        if trains and not (self.north_next or self.south_next):
+        # Fill in as soon as trains arrive instead of waiting for the next animation
+        if not (self.north_next or self.south_next):
             self.refresh_train_text()
+
+    def refresh_station(self):
+        """Work out which transfer to offer, and draw the station name to fit beside the buttons."""
+        station_id = self.config['station']['id']
+        self.lines = lines_with(self.config['route']['id'], complex_of(station_id))
+        self.line_trains = trains_on(self.trains or {}, self.lines)
+
+        # Always leave room for the most bullets this station could need, even while there are
+        # fewer or none, so the name never changes size
+        room = self.transfer_width(most_transfer_lines(station_id))
+
+        self.transfer = next_transfer(self.trains or {}, self.lines[0])
+        if self.transfer:
+            self.transfer_icon = self.draw_transfer_icon(self.transfer[0], room)
+            self.transfer_rect = self.transfer_icon.get_rect(midright=(self.transfer_right, self.name_y))
+
+        header_font = pygame.font.SysFont("Helvetica", int(self.train_height * 0.14), bold=True)
+        self.direction_headers = {direction: header_font.render(name, True, (170, 170, 170))
+                                  for direction, name in direction_names(station_id).items()}
+
+        self.station_name_surface = render_to_fit(
+            self.config['station']['name'], "Helvetica", int(self.STATION_NAME_HEIGHT * 0.99),
+            self.transfer_right - room - self.SPACER - (self.divider + self.SPACER), (255, 255, 255), bold=True)
+
+    def transfer_width(self, count):
+        """One line gets a full-size bullet; several get smaller ones that slightly overlap."""
+        if count == 1:
+            return self.icon_size
+        size = int(self.icon_size * 0.8)
+        return size + (count - 1) * int(size * 0.8)
+
+    def draw_transfer_icon(self, lines, max_width):
+        width = min(self.transfer_width(len(lines)), max_width)
+        size = self.icon_size if len(lines) == 1 else int(self.icon_size * 0.8)
+        icon = pygame.Surface((width, self.icon_size), pygame.SRCALPHA)
+        for i, line in enumerate(lines):
+            bullet = pygame.transform.smoothscale(self.bullets[bullet_key(line, self.bullets)], (size, size))
+            x = i * (width - size) // max(1, len(lines) - 1)
+            icon.blit(bullet, (x, (self.icon_size - size) // 2))
+        return icon
 
     def refresh_alerts(self):
         self.alert_strip.set_alerts(None if self.alerts is None else alerts_for(
-            self.alerts, self.config['route']['id'], self.config['station']['id']))
+            self.alerts, self.lines, self.config['station']['id']))
 
     def refresh_train_text(self):
         following = max(self.old_train, 2)
-        self.north_next = get_train_text('N', self.trains, 1)
-        self.south_next = get_train_text('S', self.trains, 1)
-        self.north_following = get_train_text('N', self.trains, following)
-        self.south_following = get_train_text('S', self.trains, following)
+        self.north_next = get_train_text('N', self.line_trains, 1)
+        self.south_next = get_train_text('S', self.line_trains, 1)
+        self.north_following = get_train_text('N', self.line_trains, following)
+        self.south_following = get_train_text('S', self.line_trains, following)
 
     def prepare_weather(self):
         """Draw the weather text and icons once per download; render() only places them."""
@@ -385,11 +421,19 @@ class HomeScreen2(BaseScreen):
             return "goto:SettingsScreen"
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            mouse_pos = event.pos
-            # Check for page arrows
-            if self.next_station_button.rect.collidepoint(mouse_pos):
-                print("button_pressed")
-                return None
+            # Touch areas are a little larger than the icons
+            if self.transfer and self.transfer_rect.inflate(16, 20).collidepoint(event.pos):
+                lines, station_id = self.transfer
+                return ["config", selection_changes(selection(lines[0], station_id))]
+
+            if self.selected_rect.inflate(16, 20).collidepoint(event.pos):
+                station = next_selected(self.config)
+                if station:
+                    # Cards fall on the train side only: right of the weather, below the banner
+                    top = self.BANNER_HEIGHT + self.BORDER_THICKNESS
+                    area = pygame.Rect(self.divider + 1, top, self.WIDTH - self.divider - 1, self.HEIGHT - top)
+                    return ["rain", area, ["config", selection_changes(station)]]
+                return "goto:SelectedStationsScreen:HomeScreen"  # nowhere to cycle to yet
 
         return None
 
@@ -447,9 +491,9 @@ class HomeScreen2(BaseScreen):
         rect1_y = self.BANNER_HEIGHT + self.BORDER_THICKNESS + self.STATION_NAME_HEIGHT + 2 * self.SPACER
         rect2_y = rect1_y + self.train_height + self.SPACER
 
-        station_name_surface = self.station_name_font.render(self.config['station']['name'], True, (255, 255, 255))
-        self.screen.blit(station_name_surface, (self.divider + self.SPACER, self.BANNER_HEIGHT + self.BORDER_THICKNESS + self.SPACER))
-        
+        self.screen.blit(self.station_name_surface, self.station_name_surface.get_rect(
+            midleft=(self.divider + self.SPACER, self.name_y)))
+
         if self.first_pass:
             train1_rect = pygame.Rect(self.train1_x, rect1_y, self.train_width + self.WIDTH, bg_rect_height)
             train2_rect = pygame.Rect(0, rect2_y, self.train2_x + self.train_width, bg_rect_height)
@@ -458,82 +502,41 @@ class HomeScreen2(BaseScreen):
             train2_rect = pygame.Rect(self.train2_x, rect2_y, self.train_width, bg_rect_height)
 
         
-        if self.north_next:
-            draw_train_time(screen=self.screen,
-                            screen_width=self.WIDTH,
-                            train_height=self.train_height,
-                            text_y_center= train1_y + 3 * self.train_height // 10,
-                            curr_train=self.north_next['train_num'],
-                            destination=self.north_next['destination'],
-                            minutes_to_arrival=self.north_next['minutes'],
-                            bullet=self.north_next['bullet'],
-                            bullets_dict=self.bullets,
-                            divider=self.divider)
-        else:
-            draw_no_train_time(screen=self.screen,
-                               screen_width=self.WIDTH,
-                               train_height=self.train_height,
-                               text_y_center= train1_y + 3 * self.train_height // 10,
-                               curr_train=1,
-                               divider=self.divider)
-        
-        if self.south_next:
-            draw_train_time(screen=self.screen,
-                            screen_width=self.WIDTH,
-                            train_height=self.train_height,
-                            text_y_center=train2_y + 3 * self.train_height // 10,
-                            curr_train=self.south_next['train_num'],
-                            destination=self.south_next['destination'],
-                            minutes_to_arrival=self.south_next['minutes'],
-                            bullet=self.south_next['bullet'],
-                            bullets_dict=self.bullets,
-                            divider=self.divider)
-        else:
-            draw_no_train_time(screen=self.screen,
-                               screen_width=self.WIDTH,
-                               train_height=self.train_height,
-                               text_y_center= train2_y + 3 * self.train_height // 10,
-                               curr_train=1,
-                               divider=self.divider)
-        
-        if self.north_following:
-            draw_train_time(screen=self.screen,
-                            screen_width=self.WIDTH,
-                            train_height=self.train_height,
-                            text_y_center= train1_y + 7 * self.train_height // 10,
-                            curr_train=self.north_following['train_num'],
-                            destination=self.north_following['destination'],
-                            minutes_to_arrival=self.north_following['minutes'],
-                            bullet=self.north_following['bullet'],
-                            bullets_dict=self.bullets,
-                            divider=self.divider)
-        else:
-            draw_no_train_time(screen=self.screen,
-                               screen_width=self.WIDTH,
-                               train_height=self.train_height,
-                               text_y_center= train1_y + 7 * self.train_height // 10,
-                               curr_train=max(self.old_train, 2),
-                               divider=self.divider)
+        # --- Direction headers, each with a line out to the right edge ---
+        for direction, top in (('N', train1_y), ('S', train2_y)):
+            header = self.direction_headers[direction]
+            header_rect = header.get_rect(midleft=(self.divider + self.SPACER, top + self.train_height // 10))
+            self.screen.blit(header, header_rect)
+            pygame.draw.line(self.screen, (70, 70, 70), (header_rect.right + 10, header_rect.centery),
+                             (self.WIDTH - self.SPACER, header_rect.centery))
 
-        if self.south_following:
-            draw_train_time(screen=self.screen,
-                            screen_width=self.WIDTH,
-                            train_height=self.train_height,
-                            text_y_center=train2_y + 7 * self.train_height // 10,
-                            curr_train=self.south_following['train_num'],
-                            destination=self.south_following['destination'],
-                            minutes_to_arrival=self.south_following['minutes'],
-                            bullet=self.south_following['bullet'],
-                            bullets_dict=self.bullets,
-                            divider=self.divider)
-        else:
-            draw_no_train_time(screen=self.screen,
-                               screen_width=self.WIDTH,
-                               train_height=self.train_height,
-                               text_y_center= train2_y + 7 * self.train_height // 10,
-                               curr_train=max(self.old_train, 2),
-                               divider=self.divider)
-        
+        following = max(self.old_train, 2)
+        for train, position, y in (
+            (self.north_next, 1, train1_y + 4 * self.train_height // 10),
+            (self.north_following, following, train1_y + 8 * self.train_height // 10),
+            (self.south_next, 1, train2_y + 4 * self.train_height // 10),
+            (self.south_following, following, train2_y + 8 * self.train_height // 10),
+        ):
+            if train:
+                draw_train_time(screen=self.screen,
+                                screen_width=self.WIDTH,
+                                train_height=self.train_height,
+                                text_y_center=y,
+                                curr_train=train['train_num'],
+                                destination=train['destination'],
+                                minutes_to_arrival=train['minutes'],
+                                bullet=train['bullet'],
+                                bullets_dict=self.bullets,
+                                divider=self.divider)
+            else:
+                draw_no_train_time(screen=self.screen,
+                                   screen_width=self.WIDTH,
+                                   train_height=self.train_height,
+                                   text_y_center=y,
+                                   curr_train=position,
+                                   divider=self.divider,
+                                   message="Loading..." if self.trains is None else "No train info available")
+
         pygame.draw.rect(self.screen, self.SCREEN_BG, train1_rect)
         pygame.draw.rect(self.screen, self.SCREEN_BG, train2_rect)
 
@@ -543,9 +546,10 @@ class HomeScreen2(BaseScreen):
 
         self.alert_strip.draw(self.screen)
 
-        # --- Draw next station button ---
-        self.next_station_button.hovered = self.next_station_button.rect.collidepoint(pygame.mouse.get_pos())
-        self.next_station_button.draw(self.screen)
+        # --- Draw transfer lines and selected stations arrow ---
+        if self.transfer:
+            self.screen.blit(self.transfer_icon, self.transfer_rect)
+        self.screen.blit(self.arrow_icon_right, self.selected_rect)
 
         # pygame.draw.rect(self.screen, self.WEATHER_BG, self.weather_background_rect)
         pygame.draw.rect(self.screen, self.WEATHER_BG, self.weather_background_rect)

@@ -104,6 +104,24 @@ def crop_transparent_border(image: pygame.Surface) -> pygame.Surface:
     return image
 
 # -----------------------------------------------------------------------------------------------------------------
+#   Function:   render_to_fit
+#   Input:      text (str), font_name (str), size (int) - largest font size to use,
+#               max_width (int), color (tuple), bold (bool)
+#   Output:     Surface no wider than max_width
+#   Description: Renders text, shrinking the font only as much as needed to fit
+# -----------------------------------------------------------------------------------------------------------------
+def render_to_fit(text, font_name, size, max_width, color, bold=False):
+    surface = pygame.font.SysFont(font_name, size, bold=bold).render(text, True, color)
+    if surface.get_width() > max_width:
+        size = int(size * max_width / surface.get_width()) + 1  # close estimate; stepped down below
+        while size > 1:
+            surface = pygame.font.SysFont(font_name, size, bold=bold).render(text, True, color)
+            if surface.get_width() <= max_width:
+                break
+            size -= 1
+    return surface
+
+# -----------------------------------------------------------------------------------------------------------------
 #   Function:   draw_banner
 #   Input:      screen (pygame.Surface), screen_width (int), banner_height (int),
 #               banner_font (pygame.Font), banner_background_color (tuple),
@@ -174,25 +192,13 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
     else:
         minute_rect = minute_surf.get_rect(midright=(divider + int(train_screen_width * 0.865), text_y_center))
 
-    # Adjust font size for destination text to fit space
+    # Shrink destination text to fit space
     dest_x = divider + int(train_screen_width * 0.19)
-    available_width = minute_rect.left - dest_x - 10
+    # Always leave room for two digits, so the size doesn't change as the minutes count down
+    two_digits_left = divider + int(train_screen_width * 0.865) - font_train_time.size("00")[0]
+    available_width = min(minute_rect.left, two_digits_left) - dest_x - 10
 
-    font_size = font_size_main
-    dest_font = pygame.font.SysFont("helvetica", font_size, bold=True)
-    dest_surf = dest_font.render(destination, True, WHITE)
-
-    # Shrink text if too wide
-    if 0.73 * dest_surf.get_width() > available_width:
-        dest_font = pygame.font.SysFont("helvetica", int(font_size_main * 0.70), bold=True)
-    elif 0.82 * dest_surf.get_width() > available_width:
-        dest_font = pygame.font.SysFont("helvetica", int(font_size_main * 0.775), bold=True)
-    elif 0.91 * dest_surf.get_width() > available_width:
-        dest_font = pygame.font.SysFont("helvetica", int(font_size_main * 0.85), bold=True)
-    elif dest_surf.get_width() > available_width:
-        dest_font = pygame.font.SysFont("helvetica", int(font_size_main * 0.925), bold=True)
-
-    dest_surf = dest_font.render(destination, True, WHITE)
+    dest_surf = render_to_fit(destination, "helvetica", font_size_main, available_width, WHITE, bold=True)
     dest_rect = dest_surf.get_rect(midleft=(dest_x, text_y_center))
 
     # Draw all surfaces
@@ -222,13 +228,14 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
 #   Function:   draw_no_train_time
 #   Description: Displays a fallback message when no arrival data is available
 # -----------------------------------------------------------------------------------------------------------------
-def draw_no_train_time(screen, screen_width, train_height, text_y_center, curr_train, divider):
+def draw_no_train_time(screen, screen_width, train_height, text_y_center, curr_train, divider,
+                       message="No train info available"):
     WHITE = (255, 255, 255) if curr_train == 1 else (200, 200, 200)
     font_size_main = int(train_height * 0.25)
     font_train_time = pygame.font.SysFont("helvetica", font_size_main, bold=True)
     train_screen_width = screen_width - divider
 
-    train_surf = font_train_time.render(f"{curr_train}.  No train info available", True, WHITE)
+    train_surf = font_train_time.render(f"{curr_train}.  {message}", True, WHITE)
     train_rect = train_surf.get_rect(midleft=(divider + int(train_screen_width * 0.03), text_y_center))
     screen.blit(train_surf, train_rect)
 

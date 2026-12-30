@@ -6,6 +6,10 @@ class BaseScreen:
     def handle_event(self, event):
         pass
 
+    def set_config(self, config):
+        """Receive the settings after every change."""
+        self.config = config
+
     def set_data(self, trains, weather, alerts):
         """Receive the latest downloads; called every frame. Screens without live data ignore it."""
         pass

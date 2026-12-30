@@ -47,7 +47,7 @@ class SettingsScreen(BaseScreen):
         )
 
         # Settings Buttons (initial visible set)
-        self.settings_labels = ["Choose Subway Station", "Config Settings", "Placeholder2", "Placeholder3"]
+        self.settings_labels = ["Choose Subway Station", "Selected Stations", "Placeholder2", "Placeholder3"]
         self.setting_buttons = []
         for i, label in enumerate(self.settings_labels):
             btn = Button(
@@ -77,6 +77,8 @@ class SettingsScreen(BaseScreen):
             return "goto:HomeScreen"
         if self.setting_buttons[0].handle_event(event):
             return "goto:BulletSelectScreen"
+        if self.setting_buttons[1].handle_event(event):
+            return "goto:SelectedStationsScreen:SettingsScreen"
         return None
 
     def update(self):

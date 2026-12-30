@@ -1,11 +1,17 @@
 import pygame
 import os
-import csv
-from collections import defaultdict
+from selected_stations import (MAX_SELECTED, current_selection, get_selected, is_selected, is_same,
+                       selection_changes, toggle_selected)
 from gui.gui_utils import crop_transparent_border, draw_banner, add_transparent_border, Button
 from gui.base_screen import BaseScreen
+from stations import lines_with, selection, stations_on
 
 class StationSelectScreen(BaseScreen):
+    TITLE = "Station Select"
+    EMPTY_MESSAGE = "No stations found"
+    RETURN_TO = "BulletSelectScreen"
+    MESSAGE_TIME = 3  # seconds
+
     def __init__(self, screen, frame_rate, route_id, config):
         super().__init__(screen)
         self.screen = screen
@@ -13,7 +19,7 @@ class StationSelectScreen(BaseScreen):
         self.WIDTH, self.HEIGHT = screen.get_size()
         self.route_id = route_id
         self.config = config
-        self.selected_station = config['station']['id']
+        self.message_frames = 0  # how much longer to say there's no room to select more
 
         # Layout constants
         self.BANNER_HEIGHT = int(self.HEIGHT * 0.12)
@@ -43,7 +49,7 @@ class StationSelectScreen(BaseScreen):
         self.banner_font = pygame.font.SysFont("Segoe UI", int(self.BANNER_HEIGHT * 0.60))
 
         self.load_images()
-        self.station_rows = self.load_stations_for_route_id(route_id)  # now returns a list
+        self.station_rows = self.load_rows()
 
         self.page = 0
         self.n_row = 5
@@ -67,7 +73,7 @@ class StationSelectScreen(BaseScreen):
         for i, station in enumerate(self.station_rows):
             button_y = (i % self.n_row) * (self.button_height + self.SPACER) + self.SPACER + self.BANNER_HEIGHT
             btn = Button(
-                text=f"[left]       {station['stop_sequence']}.  {station['station_name']}",
+                text=f"[left]       {station['label']}",
                 pos=(self.SPACER, button_y),
                 size=(self.button_width, self.button_height),
                 font=self.button_font,
@@ -79,20 +85,13 @@ class StationSelectScreen(BaseScreen):
                 border_sides=self.BUTTON_BORDER_SIDES
             )
 
-            btn.route_id = station["route_id"]
-            btn.station_name = station['station_name']
-            btn.station_id = station["station_id"]
-            btn.station_lat = station['stop_lat']
-            btn.station_lon = station['stop_lon']
-            btn.transfer_routes = station["transfer_routes"]
-            btn.transfer_station_ids = station["transfer_station_ids"]
+            btn.selection = station['selection']
+            btn.mark_rect = pygame.Rect(0, 0, self.button_height, self.button_height)
+            btn.mark_rect.midright = btn.rect.midright
 
-            # Add bullets for transfer routes (as long as they are not the main route)
             btn.bullets = []
-            transfer_routes = station["transfer_routes"]
-            for rid in transfer_routes:
-                rid = rid.strip().upper()
-                if rid and rid != self.route_id and rid in self.bullets:
+            for rid in station['bullets']:
+                if rid in self.bullets:
                     bullet_img = self.bullets[rid]
                     scale_height = int(self.button_height * self.BULLET_SIZE_SCALAR)
                     scale_width = int(bullet_img.get_width() * (scale_height / bullet_img.get_height()))
@@ -104,6 +103,13 @@ class StationSelectScreen(BaseScreen):
         check_scale_height = int(self.button_height * self.CHECK_SIZE_SCALAR)
         check_scale_width = int(self.check_icon.get_width() * (check_scale_height / self.check_icon.get_height()))
         self.check_icon = pygame.transform.smoothscale(self.check_icon, (check_scale_height, check_scale_width))
+
+        # The home screen's arrow marks selected stations: white when selected, dim when not
+        mark_size = int(self.button_height * 0.6)
+        chosen = pygame.transform.smoothscale(self.arrow_icon_right, (mark_size, mark_size))
+        not_chosen = chosen.copy()
+        not_chosen.fill((75, 75, 75, 255), special_flags=pygame.BLEND_RGBA_MULT)
+        self.selected_marks = {True: chosen, False: not_chosen}
 
         # Arrow Buttons
         arrow_button_size = (self.PAGE_SELECT_BUTTON_HEIGHT, self.PAGE_SELECT_BUTTON_HEIGHT)
@@ -170,32 +176,23 @@ class StationSelectScreen(BaseScreen):
         else:
             print(f"Subway bullets folder not found: {bullets_dir}")
 
-    def load_stations_for_route_id(self, route_id):
-        assets_dir = os.path.join(os.path.dirname(__file__), "../../../assets")
-        stations_dir = os.path.join(assets_dir, "gtfs_subway")
-        stations_path = os.path.join(stations_dir, "route_stations.txt")
+    def load_rows(self):
+        """Each row: the station to select, its label, and the line bullets shown on the right."""
+        return [{'selection': selection(self.route_id, station['station_id']),
+                 'label': f"{station['stop_sequence']}.  {station['station_name']}",
+                 'bullets': [route for route in station['transfer_routes'] if route != self.route_id]}
+                for station in stations_on(self.route_id)]
 
-        matching_rows = []
-        with open(stations_path, newline='', encoding='utf-8') as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                if row["route_id"] == route_id:
-                    matching_rows.append(row)
-
-        # Sort by stop_sequence (convert to int to ensure numeric order)
-        matching_rows.sort(key=lambda x: int(x["stop_sequence"]))
-
-        print(f"Loaded {len(matching_rows)} stations for bullet {route_id}")
-        return matching_rows
-
+    def last_page(self):
+        return max(0, (len(self.station_buttons) - 1) // self.n_row)
 
     def handle_event(self, event):
         if self.return_button.handle_event(event):
-            return "goto:BulletSelectScreen"
+            return f"goto:{self.RETURN_TO}"
         
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             mouse_pos = event.pos
-            max_pages = (len(self.station_buttons) - 1) // self.n_row
+            max_pages = self.last_page()
 
             # Check for page arrows
             if self.left_button.rect.collidepoint(mouse_pos):
@@ -203,34 +200,35 @@ class StationSelectScreen(BaseScreen):
                     self.page -= 1
                 else:
                     self.page = max_pages
+                return "pressed"
 
             elif self.right_button.rect.collidepoint(mouse_pos):
                 if self.page < max_pages:
                     self.page += 1
                 else:
                     self.page = 0
+                return "pressed"
 
             # Check for station button click
             start = self.page * self.n_row
             end = min(start + self.n_row, len(self.station_buttons))
             for button in self.station_buttons[start:end]:
                 if button.rect.collidepoint(mouse_pos):
-                    self.selected_station = button.station_id
-                    return ["config", [
-                                f"station:id|{button.station_id}",
-                                f"route:id|{button.route_id}",
-                                f"station:name|{button.station_name}",
-                                f"station:latitude|{button.station_lat}",
-                                f"station:longitude|{button.station_lon}",
-                                f"transfers:stations|{button.transfer_station_ids}"]
-                            ]
-
+                    if button.mark_rect.collidepoint(mouse_pos):
+                        selected = toggle_selected(self.config, button.selection)
+                        if selected is None:
+                            self.message_frames = self.MESSAGE_TIME * self.frame_rate
+                            return "pressed"
+                        return ["config", {"selected_stations": selected}]
+                    return ["config", selection_changes(button.selection)]
 
     def update(self):
-        pass
+        self.message_frames = max(0, self.message_frames - 1)
 
     def render(self):
         self.screen.fill(self.SCREEN_BG)
+
+        count = f"{len(get_selected(self.config))} of {MAX_SELECTED} selected"
 
         draw_banner(
             screen=self.screen,
@@ -240,9 +238,9 @@ class StationSelectScreen(BaseScreen):
             banner_background_color=self.BANNER_BG,
             banner_border_color=self.BORDER_COLOR,
             banner_border_thickness=self.BORDER_THICKNESS,
-            left_text="Station Select",
+            left_text=self.TITLE,
             center_text="",
-            right_text="",
+            right_text=f"Full: {count}" if self.message_frames else count,
             right_button=self.return_button
         )
 
@@ -251,13 +249,22 @@ class StationSelectScreen(BaseScreen):
 
         end = min(start + self.n_row, len(self.station_buttons))
 
+        if not self.station_buttons:
+            message = self.button_font.render(self.EMPTY_MESSAGE, True, (200, 200, 200))
+            self.screen.blit(message, message.get_rect(center=self.screen.get_rect().center))
+
+        current = current_selection(self.config)
+
         for button in self.station_buttons[start:end]:
             button.hovered = button.rect.collidepoint(pygame.mouse.get_pos())
             button.draw(self.screen)
+            mark = self.selected_marks[is_selected(self.config, button.selection)]
+            self.screen.blit(mark, mark.get_rect(center=button.mark_rect.center))
+
             # Draw bullets (transfer routes only) to the right of the button
             if hasattr(button, "bullets"):
 
-                bullet_x = button.rect.right - self.BULLET_BORDER_PADDING
+                bullet_x = button.mark_rect.left - self.BULLET_BORDER_PADDING
                 bullet_y = button.rect.centery
                 spacing = 5  # Pixels between bullets
 
@@ -267,12 +274,15 @@ class StationSelectScreen(BaseScreen):
                     self.screen.blit(bullet_img, rect)
                     bullet_x -= rect.width + spacing
 
-            if button.station_id == self.selected_station:
+            if is_same(button.selection, current):
                 check_x = button.rect.left
                 check_y = button.rect.top
                 rect = self.check_icon.get_rect(topleft=(check_x, check_y))  
                 self.screen.blit(self.check_icon, rect)  
 
+
+        if self.last_page() == 0:
+            return
 
         # Draw paging arrows
         self.left_button.hovered = self.left_button.rect.collidepoint(pygame.mouse.get_pos())
@@ -281,3 +291,17 @@ class StationSelectScreen(BaseScreen):
         self.right_button.hovered = self.right_button.rect.collidepoint(pygame.mouse.get_pos())
         self.right_button.draw(self.screen)
 
+
+class SelectedStationsScreen(StationSelectScreen):
+    TITLE = "Selected Stations"
+    EMPTY_MESSAGE = "No stations selected. Choose a subway station in settings and tap its arrow."
+
+    def __init__(self, screen, frame_rate, config, return_to):
+        self.RETURN_TO = return_to
+        super().__init__(screen, frame_rate, None, config)
+
+    def load_rows(self):
+        # Fixed while the screen is open, so a station removed by mistake can be put back
+        return [{'selection': station, 'label': station['name'],
+                 'bullets': lines_with(station['route'], [station['id']])}
+                for station in get_selected(self.config)]

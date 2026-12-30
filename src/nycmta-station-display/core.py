@@ -25,18 +25,22 @@ def main():
     manager = ScreenManager(screen, FRAME_RATE, config)
     running = True
 
+    def apply(result):
+        """Carry out a settings change asked for by a screen, if there is one."""
+        nonlocal config
+        if result:
+            config = update_config(result[1])
+            data.set_config(config)
+
     while running:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
                 continue
 
-            result = manager.handle_event(event)
-            if isinstance(result, list) and result[0] == "config":
-                config = update_config(dict(item.split('|', 1) for item in result[1]))
-                data.set_config(config)
+            apply(manager.handle_event(event))
 
-        manager.update(config, data.trains(), data.weather(), data.alerts())
+        apply(manager.update(config, data.trains(), data.weather(), data.alerts()))
         manager.render()
         pygame.display.flip()
         clock.tick(FRAME_RATE)

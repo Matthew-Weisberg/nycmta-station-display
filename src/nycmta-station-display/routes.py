@@ -27,6 +27,21 @@ _FEED_CODE_TO_ROUTE = {
     "SS": "SIR",  # Staten Island Railway express
 }
 
+# Lines that share a color are shown together
+_COLOR_GROUPS = (
+    ("1", "2", "3"),
+    ("4", "5", "6"),
+    ("A", "C", "E", "H"),
+    ("B", "D", "F", "M"),
+    ("J", "Z"),
+    ("N", "Q", "R", "W"),
+)
+
+
+def line_group(line):
+    """Every line with the same color, including this one."""
+    return next((group for group in _COLOR_GROUPS if line in group), (line,))
+
 
 def feed_url_for(route_id):
     try:
@@ -50,3 +65,9 @@ def bullet_key(route_id, bullets):
     else:
         candidates = (route_id,)
     return next((key for key in candidates if key in bullets), None)
+
+
+def base_line(route_id):
+    """The line a feed code belongs to, with express trains counted under their line: 6X -> 6."""
+    route = normalize_route(route_id)
+    return route[:-1] if len(route) > 1 and route.endswith("X") else route

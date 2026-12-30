@@ -151,12 +151,14 @@ class BulletSelectScreen(BaseScreen):
                     self.page -= 1
                 else:
                     self.page = max_pages
+                return "pressed"
 
             if self.right_button.rect.collidepoint(mouse_pos):
                 if self.page < max_pages:
                     self.page += 1
                 else:
                     self.page = 0
+                return "pressed"
 
             else:
                 # Check visible bullet buttons
