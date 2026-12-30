@@ -1,18 +1,15 @@
 # screen_manager.py
-from gui.home_screen import HomeScreen
 from gui.home_screen2 import HomeScreen2
 from gui.settings_screen import SettingsScreen
 from gui.bullet_select_screen import BulletSelectScreen
 from gui.station_select_screen import StationSelectScreen
 
 class ScreenManager:
-    def __init__(self, screen, frame_rate, train_feed, config, weather_data):
+    def __init__(self, screen, frame_rate, config):
         self.screen = screen
         self.frame_rate = frame_rate
-        self.train_feed = train_feed
         self.config = config
-        self.weather_data = weather_data
-        self.current_screen = HomeScreen2(screen, frame_rate, train_feed, config, weather_data)
+        self.current_screen = HomeScreen2(screen, frame_rate, config)
 
     def handle_event(self, event):
         result = self.current_screen.handle_event(event)
@@ -22,9 +19,9 @@ class ScreenManager:
         elif isinstance(result, list) and result[0] == "config":
             return result
 
-    def update(self, config, train_feed):
+    def update(self, config, trains, weather):
         self.config = config
-        self.train_feed = train_feed
+        self.current_screen.set_data(trains, weather)
         self.current_screen.update()
 
     def render(self):
@@ -32,7 +29,7 @@ class ScreenManager:
 
     def change_screen(self, screen_name):
         if screen_name == "HomeScreen":
-            self.current_screen = HomeScreen2(self.screen, self.frame_rate, self.train_feed, self.config, self.weather_data)
+            self.current_screen = HomeScreen2(self.screen, self.frame_rate, self.config)
         elif screen_name == "SettingsScreen":
             self.current_screen = SettingsScreen(self.screen, self.frame_rate)
         elif screen_name == "BulletSelectScreen":

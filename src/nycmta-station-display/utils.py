@@ -1,104 +1,127 @@
-import gtfs_realtime_pb2
-import requests
-import toml
+import csv
 import os
 import time
 from collections import defaultdict
 
-def load_config(config_path):
+import requests
+import toml
+
+import gtfs_realtime_pb2
+from routes import feed_url_for, normalize_route
+
+REQUEST_TIMEOUT = 10  # seconds
+DEPARTED_GRACE = 30   # keep showing a train as "now" for this many seconds
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, 'config', 'config.toml')
+STOPS_PATH = os.path.join(BASE_DIR, '..', '..', 'assets', 'gtfs_subway_raw', 'stops.txt')
+
+
+def load_config(config_path=CONFIG_PATH):
     if not os.path.exists(config_path):
         raise FileNotFoundError(f"Missing config file at {config_path}")
     return toml.load(config_path)
 
-def write_to_config(key_path, value):
+
+def update_config(changes, config_path=CONFIG_PATH):
     """
-    Updates a nested key in config/config.toml using colon-delimited path (e.g., "station:latitude").
+    Apply several settings in one write and return the new config.
 
     Args:
-        key_path (str): Colon-delimited string representing nested keys.
-        value: The new value to set.
+        changes (dict): colon-delimited key path -> value (e.g. {"station:latitude": "40.7"}).
     """
-    keys = key_path.split(":")
+    config = load_config(config_path)
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    config_path = os.path.join(base_dir, 'config', 'config.toml')
+    for key_path, value in changes.items():
+        *parents, last = key_path.split(":")
+        d = config
+        for key in parents:
+            if not isinstance(d.get(key), dict):
+                d[key] = {}
+            d = d[key]
+        d[last] = value
 
-    if not os.path.exists(config_path):
-        raise FileNotFoundError(f"Missing config file at {config_path}")
-
-    # Load existing config
-    config = toml.load(config_path)
-
-    # Traverse to the target nested dictionary
-    d = config
-    for key in keys[:-1]:
-        if key not in d or not isinstance(d[key], dict):
-            d[key] = {}
-        d = d[key]
-
-    # Set the new value
-    d[keys[-1]] = value
-
-    # Write the updated config back to file
-    with open(config_path, 'w') as f:
+    # Replace the file in one step so losing power mid-write can't corrupt it
+    temp_path = config_path + '.tmp'
+    with open(temp_path, 'w', encoding='utf-8') as f:
         toml.dump(config, f)
+    os.replace(temp_path, config_path)
 
-def fetch_train_feed(route_id, station_id, feed_urls):
-    for key, value in feed_urls.items():
-        if route_id in key:
-            feed_url = value
-            break
-    else:
-        raise ValueError(f"No feed URL found for route_id: {route_id}")
+    return config
 
-    feed = fetch_feed(feed_url)
-    return extract_trains_for_station(feed, station_id)
+
+def load_stop_names(stops_path=STOPS_PATH):
+    with open(stops_path, newline='', encoding='utf-8') as f:
+        return {row['stop_id']: row['stop_name'] for row in csv.DictReader(f)}
+
+
+def fetch_train_feed(route_id, station_id, stop_names):
+    feed = fetch_feed(feed_url_for(route_id))
+    return extract_trains_for_station(feed, station_id, stop_names)
+
 
 def fetch_feed(feed_url):
-    response = requests.get(feed_url)
+    response = requests.get(feed_url, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     feed = gtfs_realtime_pb2.FeedMessage()
     feed.ParseFromString(response.content)
     return feed
 
-def extract_trains_for_station(feed, station_id):
-    stop_ids = [f"{station_id}N", f"{station_id}S"]
-    train_feed = defaultdict(list)
-    now = int(time.time())  # current timestamp in seconds
+
+def extract_trains_for_station(feed, station_id, stop_names):
+    """Return {'N': [...], 'S': [...]} with each direction's trains in arrival order."""
+    stop_ids = (f"{station_id}N", f"{station_id}S")
+    trains = defaultdict(list)
 
     for entity in feed.entity:
         if not entity.HasField('trip_update'):
             continue
 
         trip = entity.trip_update.trip
+        stops = entity.trip_update.stop_time_update
 
-        for stu in entity.trip_update.stop_time_update:
+        for stu in stops:
             if stu.stop_id not in stop_ids:
                 continue
 
-            direction = stu.stop_id[-1]  # 'N' or 'S'
-            arrival_time = None
-
-            if stu.HasField('arrival') and stu.arrival.HasField('time'):
-                arrival_time = stu.arrival.time
-            elif stu.HasField('departure') and stu.departure.HasField('time'):
-                arrival_time = stu.departure.time
-
-            # ⛔️ Skip trains more than 30 seconds in the past
-            if arrival_time and arrival_time < now - 30:
+            arrival_time = stu.arrival.time or stu.departure.time
+            if not arrival_time:
                 continue
 
-            if arrival_time:
-                train_feed[direction].append({
-                    'trip_id': trip.trip_id,
-                    'route_id': trip.route_id,
-                    'arrival_time': arrival_time,
-                })
+            # A trip's last stop is where the train is actually going today
+            last_stop_id = stops[-1].stop_id
+            trains[stu.stop_id[-1]].append({
+                'trip_id': trip.trip_id,
+                'route_id': normalize_route(trip.route_id),
+                'arrival_time': arrival_time,
+                'destination': stop_names.get(last_stop_id, last_stop_id),
+            })
 
-    # Sort and assign order
-    for direction in train_feed:
-        train_feed[direction].sort(key=lambda x: x['arrival_time'])
-        for i, train in enumerate(train_feed[direction], start=1):
-            train['order'] = i
+    for direction in trains:
+        trains[direction].sort(key=lambda train: train['arrival_time'])
 
-    return train_feed
+    return dict(trains)
+
+
+def get_train_text(direction, trains, position, now=None):
+    """
+    Display details for the Nth upcoming train (1 = next), or None if there isn't one.
+    Counts from the current time, so trains drop off as they leave even between downloads.
+    """
+    now = time.time() if now is None else now
+    upcoming = [train for train in trains.get(direction, [])
+                if train['arrival_time'] >= now - DEPARTED_GRACE]
+
+    if position > len(upcoming):
+        return None
+
+    train = upcoming[position - 1]
+    seconds = train['arrival_time'] - now
+    return {
+        'train_num': position,
+        'bullet': train['route_id'],
+        'arrival_time': train['arrival_time'],
+        'destination': train['destination'],
+        # Under a minute away but not arriving yet still reads as 1 min, never 0
+        'minutes': max(1, int(seconds / 60)) if seconds > 30 else 'now',
+    }

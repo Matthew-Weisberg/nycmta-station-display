@@ -11,13 +11,18 @@ setup(
     package_dir={"": "src"},
     include_package_data=True,
     install_requires=[
-        "protobuf>=4.0.0,<5.0.0",
-        "requests>=2.26.0,<3.0.0"
+        "numpy",
+        "openmeteo-requests>=1.5.0",
+        "pandas>=2.3.0",
+        "protobuf>=6.31.0",
+        "pygame>=2.6.0",
+        "requests>=2.26.0,<3.0.0",
+        "toml>=0.10.2",
     ],
     classifiers=[
         "Programming Language :: Python :: 3",
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
     ],
-    python_requires=">=3.8",
+    python_requires=">=3.11",
 )

@@ -2,11 +2,10 @@ import openmeteo_requests
 
 import numpy as np
 import pandas as pd
-import requests_cache
-from retry_requests import retry
-from datetime import datetime, timedelta
+from datetime import timedelta
 import platform
-import pytz
+
+REQUEST_TIMEOUT = 10  # seconds
 
 class OpenMeteoConnector():
     def __init__(self,
@@ -17,10 +16,8 @@ class OpenMeteoConnector():
                  wind_speed_unit="mph",
                  precipitation_units="inch"):
             
-        # Setup the Open-Meteo API client with cache and retry on error
-        self.cache_session = requests_cache.CachedSession('.cache', expire_after = 3600)
-        self.retry_session = retry(self.cache_session, retries = 5, backoff_factor = 0.2)
-        self.openmeteo = openmeteo_requests.Client(session = self.retry_session)
+        # DataService decides when to download and retry, so no caching here
+        self.openmeteo = openmeteo_requests.Client()
 
         # Make sure all required weather variables are listed here
         # The order of variables in hourly or daily is important to assign them correctly below
@@ -38,22 +35,13 @@ class OpenMeteoConnector():
             "precipitation_unit": precipitation_units
         }
 
-    def update_lat_lon(self,
-                       latitude,
-                       longitude):
-        self.params['latitude'] = latitude
-        self.params['longitude'] = longitude
-
     def get_response(self):
         responses = self.openmeteo.weather_api(self.url, 
-                                               params=self.params)
+                                               params=self.params,
+                                               timeout=REQUEST_TIMEOUT)
 
         # Process first location. Add a for-loop for multiple locations or weather models
         response = responses[0]
-        print(f"Coordinates {response.Latitude()}°N {response.Longitude()}°E")
-        print(f"Elevation {response.Elevation()} m asl")
-        print(f"Timezone {response.Timezone()}{response.TimezoneAbbreviation()}")
-        print(f"Timezone difference to GMT+0 {response.UtcOffsetSeconds()} s")
 
         # Current values. The order of variables needs to be the same as requested.
         current = response.Current()
@@ -141,7 +129,6 @@ class OpenMeteoConnector():
 
         # Combine all selected rows
         hourly_dataframe = pd.concat(rows).reset_index(drop=True)
-        print(hourly_dataframe)
 
         # Process daily data. The order of variables needs to be the same as requested.
         daily = response.Daily()
@@ -163,7 +150,6 @@ class OpenMeteoConnector():
         daily_data['precipitation_max'] = daily_precipitation_max.astype(int)
 
         daily_dataframe = pd.DataFrame(data = daily_data)
-        print(daily_dataframe)
 
         # Determine correct time format string for AM/PM without leading zeros
         if platform.system() == "Windows":
@@ -193,6 +179,5 @@ class OpenMeteoConnector():
                 return "EXTREME"
 
         daily_dataframe["uv_index_category"] = [uv_category(v) for v in daily_dataframe["uv_index_max"]]
-        print(daily_dataframe)
 
         return [current_data, hourly_dataframe, daily_dataframe]

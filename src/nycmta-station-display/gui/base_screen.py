@@ -6,6 +6,10 @@ class BaseScreen:
     def handle_event(self, event):
         pass
 
+    def set_data(self, trains, weather):
+        """Receive the latest downloads; called every frame. Screens without live data ignore it."""
+        pass
+
     def update(self):
         pass
 

@@ -10,3 +10,5 @@ venv/
 dist/
 build/
 *.pb2.py
+
+.cache.sqlite

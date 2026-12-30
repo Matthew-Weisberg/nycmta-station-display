@@ -1,38 +1,31 @@
 import pygame
 import os
-import csv
 from datetime import datetime
-from collections import defaultdict, Counter
-from gui.gui_utils import crop_transparent_border, draw_banner, draw_train_time, draw_no_train_time, add_transparent_border, get_train_text, Button
-from gui.base_screen import BaseScreen 
+from gui.gui_utils import crop_transparent_border, draw_banner, draw_train_time, draw_no_train_time, add_transparent_border, Button
+from gui.base_screen import BaseScreen
+from utils import get_train_text
 
 class HomeScreen2(BaseScreen):
     def __init__(self, 
                  screen, 
                  frame_rate,
-                 train_feed,
-                 config,
-                 weather_data):
+                 config):
         
         super().__init__(screen)
         self.screen = screen
         self.frame_rate = frame_rate
         self.WIDTH, self.HEIGHT = screen.get_size()
         self.config = config
-        self.weather_current, self.weather_hourly, self.weather_daily = weather_data
+        self.weather = None  # set by set_data once downloaded
 
-        self.train_feed = train_feed
+        self.trains = {}
         self.num_trains = 4
         self.curr_train = 2
         self.old_train = 0
-        self.north_next  = {'train_num': "",
-                            'bullet': "",
-                            'arrival_time': "",
-                            'destination': "",
-                            'minutes': ""}
-        self.south_next = self.north_next
-        self.north_following = self.north_next
-        self.south_following = self.north_next
+        self.north_next = None
+        self.south_next = None
+        self.north_following = None
+        self.south_following = None
 
         # Layout constants
         self.BANNER_HEIGHT = int(self.HEIGHT * 0.12)
@@ -70,8 +63,6 @@ class HomeScreen2(BaseScreen):
 
         # Load and scale images
         self.load_images()
-
-        self.load_trips()
 
         # --- Larger text behind trains ---
         self.train_time_font_size = int(self.train_height * 0.4)
@@ -153,8 +144,31 @@ class HomeScreen2(BaseScreen):
         weather_width_four_column = self.divider - 5 * self.SPACER
         self.four_col_width = weather_width_four_column // 4
 
-# =================================================================================
         self.WEATHER_BG = (25, 25, 25)
+        self.weather_message = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15)).render(
+            "Weather unavailable", True, (220, 220, 220))
+
+    def set_data(self, trains, weather):
+        self.trains = trains
+        if weather is not self.weather:
+            self.weather = weather
+            if weather is not None:
+                self.prepare_weather()
+
+        # Fill in as soon as the first trains arrive instead of waiting for the next animation
+        if trains and not (self.north_next or self.south_next):
+            self.refresh_train_text()
+
+    def refresh_train_text(self):
+        following = max(self.old_train, 2)
+        self.north_next = get_train_text('N', self.trains, 1)
+        self.south_next = get_train_text('S', self.trains, 1)
+        self.north_following = get_train_text('N', self.trains, following)
+        self.south_following = get_train_text('S', self.trains, following)
+
+    def prepare_weather(self):
+        """Draw the weather text and icons once per download; render() only places them."""
+        self.weather_current, self.weather_hourly, self.weather_daily = self.weather
 
         wpo = self.weather_current['weather_code']
         wpo = self.wpo_conversion.get(wpo, wpo)
@@ -168,7 +182,6 @@ class HomeScreen2(BaseScreen):
         self.uv = self.weather_daily.at[0, 'uv_index_category']
         self.sunrise = self.weather_daily.at[0, 'sunrise']
         self.sunset = self.weather_daily.at[0, 'sunset']
-# =================================================================================
         self.weather_image = add_transparent_border(self.weather_image, 28)
         orig_width, orig_height = self.weather_image.get_size()
         scale_factor = self.weather_icon_size / orig_height
@@ -339,39 +352,6 @@ class HomeScreen2(BaseScreen):
                         print(f"Failed to load {filename}: {e}")
         else:
             print(f"Subway bullets folder not found: {wpo_directory}")
-            
-
-    def load_trips(self):
-        assets_dir = os.path.join(os.path.dirname(__file__), "../../../assets/")
-        gtfs_dir = os.path.join(assets_dir, "gtfs_subway")
-        trips_path = os.path.join(gtfs_dir, "trips.txt")
-
-        self.trips = []
-        headsign_counts = defaultdict(lambda: defaultdict(Counter))
-
-        with open(trips_path, newline='', encoding='utf-8') as infile:
-            reader = csv.DictReader(infile)
-
-            for row in reader:
-                if 'trip_id' in row and '_' in row['trip_id']:
-                    row['trip_id'] = row['trip_id'].split('_', 1)[1]
-
-                self.trips.append(row)
-
-                route_id = row.get('route_id')
-                direction = row.get('direction_id')
-                headsign = row.get('trip_headsign')
-
-                if route_id and direction is not None and headsign:
-                    direction_letter = 'N' if direction == '0' else 'S' if direction == '1' else direction
-                    headsign_counts[route_id][direction_letter][headsign] += 1
-
-        self.route_headsigns = {}
-        for route_id, directions in headsign_counts.items():
-            self.route_headsigns[route_id] = {}
-            for direction_letter, counter in directions.items():
-                most_common_headsign, _ = counter.most_common(1)[0]
-                self.route_headsigns[route_id][direction_letter] = most_common_headsign
 
     def handle_event(self, event):
         if self.settings_button.handle_event(event):
@@ -395,11 +375,7 @@ class HomeScreen2(BaseScreen):
 
         if self.old_train != self.curr_train and self.train1_x < self.divider and self.train1_x + self.train_width > self.WIDTH:
             self.old_train = self.curr_train
-
-            self.north_next = get_train_text('N', self.train_feed, 1, self.trips, self.route_headsigns)
-            self.south_next = get_train_text('S', self.train_feed, 1, self.trips, self.route_headsigns)
-            self.north_following = get_train_text('N', self.train_feed, self.curr_train, self.trips, self.route_headsigns)
-            self.south_following = get_train_text('S', self.train_feed, self.curr_train, self.trips, self.route_headsigns)
+            self.refresh_train_text()
 
         if self.train1_x > self.WIDTH:
             if self.first_pass:
@@ -507,7 +483,7 @@ class HomeScreen2(BaseScreen):
                                screen_width=self.WIDTH,
                                train_height=self.train_height,
                                text_y_center= train1_y + 7 * self.train_height // 10,
-                               curr_train=self.old_train,
+                               curr_train=max(self.old_train, 2),
                                divider=self.divider)
 
         if self.south_following:
@@ -526,7 +502,7 @@ class HomeScreen2(BaseScreen):
                                screen_width=self.WIDTH,
                                train_height=self.train_height,
                                text_y_center= train2_y + 7 * self.train_height // 10,
-                               curr_train=self.old_train,
+                               curr_train=max(self.old_train, 2),
                                divider=self.divider)
         
         pygame.draw.rect(self.screen, self.SCREEN_BG, train1_rect)
@@ -547,6 +523,10 @@ class HomeScreen2(BaseScreen):
         # ----------------------------------------------------------
         # ----------------- WEATHER SECTION ------------------------
         # ----------------------------------------------------------
+
+        if self.weather is None:
+            self.screen.blit(self.weather_message, self.weather_message.get_rect(center=self.weather_background_rect.center))
+            return
 
         self.screen.blit(self.weather_image, (self.SPACER, self.SPACER + self.BANNER_HEIGHT))
 

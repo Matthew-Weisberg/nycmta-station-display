@@ -1,6 +1,6 @@
 import pygame                 # Pygame library for GUI and graphics rendering
-import time                   # Time module for timestamp and weekday calculations
-from datetime import datetime # Datetime for getting the current timestamp
+
+from routes import bullet_key
 
 # -----------------------------------------------------------------------------------------------------------------
 #   Class:      Button
@@ -152,7 +152,6 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
                     bullet, bullets_dict, divider):
 
     WHITE = (255, 255, 255) if curr_train == 1 else (200, 200, 200)
-    bullet = bullet.replace("X", "D")  # Normalize bullet
 
     train_screen_width = screen_width - divider
 
@@ -208,10 +207,11 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
         screen.blit(label_surf, label_rect)
 
     # Draw bullet icon
-    bullet_key = bullet.upper()
-    if bullet_key in bullets_dict:
-        bullet_image = bullets_dict[bullet_key]
-        scale_factor = (1.05 if "D" in bullet else 0.9)
+    key = bullet_key(bullet, bullets_dict)
+    if key:
+        bullet_image = bullets_dict[key]
+        is_diamond = len(key) > 1 and key.endswith("D")
+        scale_factor = 1.05 if is_diamond else 0.9
         desired_height = scale_factor * train_surf.get_height()
         scale = desired_height / bullet_image.get_height()
         scaled_bullet = pygame.transform.smoothscale(bullet_image, (int(bullet_image.get_width() * scale), int(desired_height)))
@@ -245,50 +245,3 @@ def add_transparent_border(image, padding):
     new_image.fill((0, 0, 0, 0))
     new_image.blit(image, (padding, padding))
     return new_image
-
-# -----------------------------------------------------------------------------------------------------------------
-#   Function:   get_day_type
-#   Description: Returns 'Weekday', 'Saturday', or 'Sunday' from a timestamp
-# -----------------------------------------------------------------------------------------------------------------
-def get_day_type(arrival_timestamp):
-    weekday_num = time.localtime(arrival_timestamp).tm_wday
-    if weekday_num == 6:
-        return 'Sunday'
-    elif weekday_num == 5:
-        return 'Saturday'
-    else:
-        return 'Weekday'
-
-# -----------------------------------------------------------------------------------------------------------------
-#   Function:   get_train_text
-#   Description: Extracts displayable train information from real-time feed
-# -----------------------------------------------------------------------------------------------------------------
-def get_train_text(direction, train_feed, curr_train, trips, route_headsigns):
-    train_text = None
-    now = datetime.now().timestamp()
-
-    for train in train_feed.get(direction, []):
-        if train.get('order') == curr_train:
-            matching_trip = [
-                trip for trip in trips
-                if trip['route_id'] == train['route_id']
-                and trip['trip_id'] == train['trip_id']
-                and trip['service_id'] == get_day_type(train['arrival_time'])
-            ]
-
-            if len(matching_trip) != 1:
-                destination = route_headsigns[train['route_id']][direction] + '*'
-            else:
-                destination = matching_trip[0]['trip_headsign']
-
-            minutes = int((train['arrival_time'] - now) / 60) if (train['arrival_time'] - now) > 30 else 'now'
-
-            train_text = {
-                'train_num': curr_train,
-                'bullet': train['route_id'],
-                'arrival_time': train['arrival_time'],
-                'destination': destination,
-                'minutes': minutes
-            }
-
-    return train_text
