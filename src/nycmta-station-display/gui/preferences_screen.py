@@ -3,7 +3,7 @@ import os
 import pygame
 
 from gui.base_screen import BaseScreen
-from gui.gui_utils import Button, add_transparent_border, draw_banner
+from gui.gui_utils import FONT, Button, add_transparent_border, draw_banner
 from preferences import PREFERENCES, get_preference, step_preference
 
 
@@ -28,8 +28,8 @@ class PreferencesScreen(BaseScreen):
         arrow_size = int(height * 0.10)
         row_height = (height - self.banner_height - arrow_size - (self.ROWS + 2) * spacer) // self.ROWS
 
-        self.banner_font = pygame.font.SysFont("Helvetica", int(self.banner_height * 0.46), bold=True)
-        self.font = pygame.font.SysFont("Helvetica", int(row_height * 0.5), bold=True)
+        self.banner_font = pygame.font.SysFont(FONT, int(self.banner_height * 0.46), bold=True)
+        self.font = pygame.font.SysFont(FONT, int(row_height * 0.5), bold=True)
 
         self.rows = []  # for each row: whole row, minus button, value, plus button
         for i in range(self.ROWS):

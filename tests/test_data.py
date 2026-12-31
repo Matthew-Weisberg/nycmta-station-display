@@ -18,6 +18,7 @@ import pygame
 
 import gtfs_realtime_pb2
 from alerts import alerts_for, parse_alerts
+from core import FRAME_RATE, FramePacer
 from data_service import DataService
 from selected_stations import current_selection, next_selected, toggle_selected
 from gui.alert_strip import AlertStrip
@@ -793,6 +794,38 @@ class AlertStripTests(unittest.TestCase):
         self.strip.update()
         self.strip.set_alerts([alert('a')])
         self.assertEqual(self.strip.frame, 1)
+
+
+class FramePacerTest(unittest.TestCase):
+    def updates_in_ten_seconds(self, draws_per_second):
+        pacer = FramePacer(FRAME_RATE)
+        return sum(pacer.updates(1000 / draws_per_second) for _ in range(10 * draws_per_second))
+
+    def test_animations_keep_their_speed_when_drawing_is_slow(self):
+        for draws_per_second in (60, 45, 30, 20):
+            with self.subTest(draws_per_second=draws_per_second):
+                self.assertAlmostEqual(self.updates_in_ten_seconds(draws_per_second), 600, delta=2)
+
+    def test_long_pause_does_not_jump_ahead(self):
+        pacer = FramePacer(FRAME_RATE)
+        self.assertEqual(pacer.updates(5000), FramePacer.MOST)
+        self.assertEqual(pacer.updates(1000 / FRAME_RATE), 1)
+
+
+class ReopenHomeScreenTest(unittest.TestCase):
+    def test_images_are_loaded_only_once(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        screen = pygame.display.set_mode((800, 480))
+        pictures = []
+        with mock.patch.dict(HomeScreen2.loaded_images, clear=True), \
+                mock.patch.object(HomeScreen2, 'load_images', autospec=True,
+                                  side_effect=HomeScreen2.load_images) as load:
+            for _ in range(2):
+                HomeScreen2(screen, 60, config_for('G22')).render()
+                pictures.append(pygame.image.tobytes(screen.subsurface((0, 60, 800, 420)), 'RGB'))
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual(pictures[0], pictures[1])
 
 
 if __name__ == '__main__':

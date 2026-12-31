@@ -4,7 +4,7 @@ from datetime import datetime
 from alerts import alerts_for
 from selected_stations import current_selection, next_selected, selection_changes
 from gui.alert_strip import AlertStrip
-from gui.gui_utils import crop_transparent_border, draw_banner, add_transparent_border, fill_gaps, render_to_fit, Button
+from gui.gui_utils import FONT, crop_transparent_border, draw_banner, add_transparent_border, fill_gaps, render_to_fit, Button
 from gui.base_screen import BaseScreen
 from gui.train_section import TrainSection
 from preferences import get_preference
@@ -13,6 +13,11 @@ from stations import complex_of, direction_names, lines_with, most_transfer_line
 from utils import next_transfer, trains_on
 
 class HomeScreen2(BaseScreen):
+    # Slow to load on a Raspberry Pi, so kept for the next time this screen opens
+    IMAGES = ('settings_icon', 'arrow_icon_right', 'alert_icons', 'train_image', 'train_flipped',
+              'train_width', 'train_height', 'bullets', 'weather_icons', 'wpo_icons')
+    loaded_images = {}  # screen size -> {name: image}
+
     def __init__(self, 
                  screen, 
                  frame_rate,
@@ -53,12 +58,17 @@ class HomeScreen2(BaseScreen):
         self.weather_background_rect = pygame.Rect(0, self.BANNER_HEIGHT + self.BORDER_THICKNESS, self.divider, self.HEIGHT - (self.BANNER_HEIGHT + self.BORDER_THICKNESS))
 
         # Fonts
-        self.banner_font = pygame.font.SysFont("Helvetica", int(self.BANNER_HEIGHT * 0.46), bold=True)
+        self.banner_font = pygame.font.SysFont(FONT, int(self.BANNER_HEIGHT * 0.46), bold=True)
 
         self.PAGE_SELECT_BUTTON_HEIGHT = int(self.STATION_NAME_HEIGHT * 0.8)
 
         # Load and scale images
-        self.load_images()
+        size = (self.WIDTH, self.HEIGHT)
+        if size not in self.loaded_images:
+            self.load_images()
+            self.loaded_images[size] = {name: getattr(self, name) for name in self.IMAGES}
+        for name, image in self.loaded_images[size].items():
+            setattr(self, name, image)
 
         self.alert_strip = AlertStrip(
             rect=(self.divider + self.SPACER,
@@ -144,7 +154,7 @@ class HomeScreen2(BaseScreen):
         self.four_col_width = weather_width_four_column // 4
 
         self.WEATHER_BG = (25, 25, 25)
-        self.weather_message = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15)).render(
+        self.weather_message = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.15)).render(
             "Weather unavailable", True, (220, 220, 220))
 
     def set_config(self, config):
@@ -180,7 +190,7 @@ class HomeScreen2(BaseScreen):
 
     def refresh_sections(self, **how):
         """Pass on the latest trains; `how` they appear is described in TrainSection.set_trains."""
-        header_font = pygame.font.SysFont("Helvetica", int(self.train_height * 0.14), bold=True)
+        header_font = pygame.font.SysFont(FONT, int(self.train_height * 0.14), bold=True)
         names = direction_names(self.config['station']['id'])
         for direction, section in self.sections.items():
             section.set_trains(None if self.trains is None else self.line_trains.get(direction, []),
@@ -202,7 +212,7 @@ class HomeScreen2(BaseScreen):
             self.transfer_rect = self.transfer_icon.get_rect(midright=(self.transfer_right, self.name_y))
 
         self.station_name_surface = render_to_fit(
-            self.config['station']['name'], "Helvetica", int(self.STATION_NAME_HEIGHT * 0.99),
+            self.config['station']['name'], FONT, int(self.STATION_NAME_HEIGHT * 0.99),
             self.transfer_right - room - self.SPACER - (self.divider + self.SPACER), (255, 255, 255), bold=True)
 
     def transfer_width(self, count):
@@ -254,13 +264,13 @@ class HomeScreen2(BaseScreen):
         self.weather_image = pygame.transform.smoothscale(self.weather_image, (target_width, self.weather_icon_size))
         
         # FONTS ------------------------------------------------------
-        curr_temp_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.5), bold=True)
-        curr_unit_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.25), bold=True)
-        real_feel_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15), bold=True)
-        stat_desc_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.13), bold=True)
-        curr_stat_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.14), bold=True)
-        daily_desc_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.13), bold=True)
-        daily_value_font = pygame.font.SysFont("Helvetica", int(self.curr_temp_size * 0.15), bold=True)
+        curr_temp_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.5), bold=True)
+        curr_unit_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.25), bold=True)
+        real_feel_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.15), bold=True)
+        stat_desc_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.13), bold=True)
+        curr_stat_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.14), bold=True)
+        daily_desc_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.13), bold=True)
+        daily_value_font = pygame.font.SysFont(FONT, int(self.curr_temp_size * 0.15), bold=True)
 
         # CURRENT ------------------------------------------------------
         self.curr_temp_surface = curr_temp_font.render(self.curr_temp, True, (255, 255, 255))

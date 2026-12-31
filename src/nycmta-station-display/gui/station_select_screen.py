@@ -2,7 +2,7 @@ import pygame
 import os
 from selected_stations import (MAX_SELECTED, current_selection, get_selected, is_selected, is_same,
                        selection_changes, toggle_selected)
-from gui.gui_utils import crop_transparent_border, draw_banner, add_transparent_border, Button
+from gui.gui_utils import FONT, crop_transparent_border, draw_banner, add_transparent_border, Button
 from gui.base_screen import BaseScreen
 from stations import lines_with, selection, stations_on
 
@@ -46,7 +46,7 @@ class StationSelectScreen(BaseScreen):
         self.CHECK_SIZE_SCALAR = 1.0
 
         # Fonts
-        self.banner_font = pygame.font.SysFont("Helvetica", int(self.BANNER_HEIGHT * 0.46), bold=True)
+        self.banner_font = pygame.font.SysFont(FONT, int(self.BANNER_HEIGHT * 0.46), bold=True)
 
         self.load_images()
         self.station_rows = self.load_rows()
@@ -68,7 +68,7 @@ class StationSelectScreen(BaseScreen):
         self.station_buttons = []
         self.button_width = self.WIDTH - 2 * self.SPACER
         self.button_height = int((self.HEIGHT - ((self.n_row + 2) * self.SPACER + self.BANNER_HEIGHT + self.PAGE_SELECT_BUTTON_HEIGHT)) / self.n_row)
-        self.button_font = pygame.font.SysFont("Helvetica", int(self.button_height * 0.5), bold=True)
+        self.button_font = pygame.font.SysFont(FONT, int(self.button_height * 0.5), bold=True)
 
         for i, station in enumerate(self.station_rows):
             button_y = (i % self.n_row) * (self.button_height + self.SPACER) + self.SPACER + self.BANNER_HEIGHT

@@ -2,6 +2,10 @@ import pygame                 # Pygame library for GUI and graphics rendering
 
 from routes import bullet_key
 
+# Arial on Windows and macOS. A Raspberry Pi has Liberation Sans, whose letters are exactly as wide.
+# That one has to come first: when Arial is missing, pygame swaps in any similar font it finds.
+FONT = "liberationsans,arial"
+
 # -----------------------------------------------------------------------------------------------------------------
 #   Class:      Button
 #   Input:      text (str)                – Label to display on the button (optional if icon is used)
@@ -176,8 +180,8 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
     # Calculate font sizes
     font_size_main = int(train_height * 0.25)
     font_size_minute = int(train_height * 0.19)
-    font_train_time = pygame.font.SysFont("helvetica", font_size_main, bold=True)
-    font_minute = pygame.font.SysFont("helvetica", font_size_minute, bold=True)
+    font_train_time = pygame.font.SysFont(FONT, font_size_main, bold=True)
+    font_minute = pygame.font.SysFont(FONT, font_size_minute, bold=True)
 
     # Format minutes
     minutes_to_arrival = f'  {minutes_to_arrival}' if len(str(minutes_to_arrival)) == 1 else minutes_to_arrival
@@ -198,7 +202,7 @@ def draw_train_time(screen, screen_width, train_height, text_y_center,
     two_digits_left = divider + int(train_screen_width * 0.865) - font_train_time.size("00")[0]
     available_width = min(minute_rect.left, two_digits_left) - dest_x - 10
 
-    dest_surf = render_to_fit(destination, "helvetica", font_size_main, available_width, WHITE, bold=True)
+    dest_surf = render_to_fit(destination, FONT, font_size_main, available_width, WHITE, bold=True)
     dest_rect = dest_surf.get_rect(midleft=(dest_x, text_y_center))
 
     # Draw all surfaces
@@ -232,7 +236,7 @@ def draw_no_train_time(screen, screen_width, train_height, text_y_center, curr_t
                        message="No train info available"):
     WHITE = (255, 255, 255) if curr_train == 1 else (200, 200, 200)
     font_size_main = int(train_height * 0.25)
-    font_train_time = pygame.font.SysFont("helvetica", font_size_main, bold=True)
+    font_train_time = pygame.font.SysFont(FONT, font_size_main, bold=True)
     train_screen_width = screen_width - divider
 
     train_surf = font_train_time.render(f"{curr_train}.  {message}", True, WHITE)

@@ -2,6 +2,7 @@ import re
 
 import pygame
 
+from gui.gui_utils import FONT
 from routes import bullet_key, normalize_route
 
 
@@ -24,7 +25,7 @@ class AlertStrip:
         self.rect = pygame.Rect(rect)
         self.frame_rate = frame_rate
         self.bullets = bullets
-        self.font = pygame.font.SysFont("Helvetica", int(self.rect.height * 0.62))
+        self.font = pygame.font.SysFont(FONT, int(self.rect.height * 0.62))
 
         size = int(self.rect.height * 0.85)
         self.icons = {name: pygame.transform.smoothscale(icon, (size, size)) for name, icon in icons.items()}

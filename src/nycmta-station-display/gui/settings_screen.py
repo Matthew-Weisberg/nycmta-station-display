@@ -1,6 +1,6 @@
 import pygame
 import os
-from gui.gui_utils import crop_transparent_border, draw_banner, add_transparent_border, Button
+from gui.gui_utils import FONT, crop_transparent_border, draw_banner, add_transparent_border, Button
 from gui.base_screen import BaseScreen 
 
 class SettingsScreen(BaseScreen):
@@ -29,8 +29,8 @@ class SettingsScreen(BaseScreen):
         self.ICON_TRANSPARENT_BORDER = 15
 
         # Fonts
-        self.banner_font = pygame.font.SysFont("Helvetica", int(self.BANNER_HEIGHT * 0.46), bold=True)
-        self.button_font = pygame.font.SysFont("Helvetica", int(self.BUTTON_HEIGHT * 0.5), bold=True)
+        self.banner_font = pygame.font.SysFont(FONT, int(self.BANNER_HEIGHT * 0.46), bold=True)
+        self.button_font = pygame.font.SysFont(FONT, int(self.BUTTON_HEIGHT * 0.5), bold=True)
 
         # Load and scale images
         self.load_images()

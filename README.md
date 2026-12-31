@@ -13,6 +13,7 @@
 - [Features](#-features)
 - [Installation](#-installation)
 - [Usage](#-usage)
+- [Raspberry Pi](#-raspberry-pi)
 - [Configuration](#-configuration)
 - [How it works](#-how-it-works)
 - [File structure](#-file-structure)
@@ -62,7 +63,7 @@ pip install -r requirements.txt
 python src/nycmta-station-display/core.py
 ```
 
-The app opens in an 800×480 window. Everything works by tapping or clicking.
+The app opens in an 800×480 window. Add `--fullscreen` to fill the screen, and press Escape to quit. Everything works by tapping or clicking.
 
 | On the home screen | What it does |
 |---|---|
@@ -75,6 +76,31 @@ The app opens in an 800×480 window. Everything works by tapping or clicking.
 | **Choose Subway Station** | Pick a line, then a station. Tap a row to display that station; tap its arrow to add it to or remove it from your selected stations |
 | **Selected Stations** | View, switch to or remove your selected stations |
 | **Display Settings** | Change the settings below with − and +. "Reset to defaults" keeps your stations |
+
+---
+
+## 🍓 Raspberry Pi
+
+You need the **64-bit Raspberry Pi OS with desktop** (Bookworm or newer), not the Lite version. On the Pi:
+
+```bash
+git clone https://github.com/Matthew-Weisberg/nycmta-station-display.git
+cd nycmta-station-display
+bash pi/install.sh
+sudo reboot
+```
+
+The script installs what the app needs, including Liberation Sans, a font with the same letter widths as Arial. It also makes the Pi log in to the desktop by itself, turns off screen blanking, and starts the display fullscreen at boot. If the app crashes, it starts again after 5 seconds.
+
+| To | Run |
+|---|---|
+| Start it by hand, from the Pi's desktop | `bash pi/run.sh` |
+| Stop it without a keyboard, such as over SSH | `pkill -f pi/run.sh; pkill -f core.py` |
+| See errors | `cat ~/.cache/nycmta-station-display.log` |
+| Update | `git pull`, then `bash pi/install.sh` |
+| Stop starting at boot | `bash pi/install.sh --remove` |
+
+The picture is made for an 800×480 screen. On a larger one it's enlarged by a whole number (2×, 3×) with black around it.
 
 ---
 
@@ -139,7 +165,7 @@ flowchart LR
     CORE -->|new config| SM
 ```
 
-`core.py` runs the main loop at 60 frames per second. Each frame it passes taps to the current screen, gives the screen the latest data, and draws it. Downloads run on background threads, so a slow network never freezes the display.
+`core.py` runs the main loop at 60 frames per second. Each frame it passes taps to the current screen, gives the screen the latest data, and draws it. If a slow computer can't draw that often, animations skip frames instead of slowing down. Downloads run on background threads, so a slow network never freezes the display.
 
 ### Downloading data
 
@@ -245,6 +271,9 @@ nycmta-station-display/
 │   ├── gtfs_subway/               Station order, transfers and direction names
 │   ├── gtfs_subway_raw/           The MTA's static GTFS files
 │   └── images/                    Bullets, icons, train and MetroCard art
+├── pi/
+│   ├── install.sh                 Raspberry Pi setup
+│   └── run.sh                     Runs fullscreen, restarting after a crash
 ├── src/
 │   ├── nycmta-station-display/
 │   │   ├── core.py                Start here: main loop and saving changes
@@ -290,8 +319,8 @@ The tests need no network connection and don't open a window.
 
 ## 🚧 Known limitations
 
-- Not yet tested on a Raspberry Pi. There's no fullscreen mode or start-on-boot setup yet.
-- The window size is fixed at 800×480, and the time zone is New York's.
+- The Raspberry Pi setup hasn't been tried on a real Pi yet.
+- The layout is fixed at 800×480, and the time zone is New York's.
 - Lines with branches, such as the A, list their stations in a jumbled order.
 - At the end of a line, arriving trains are listed under "Last Stop".
 - Station data comes from files saved in `assets/`, so new or renamed stations need those files updated.
